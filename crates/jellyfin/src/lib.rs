@@ -342,7 +342,7 @@ async fn quick_connect(
         code: started.code.clone(),
         url: shown.to_owned(),
     });
-    open::that_in_background(format!("{server}/web/#/quickconnect"));
+    music::open_browser(&format!("{server}/web/#/quickconnect"));
     let waited = tokio::time::timeout(QUICK_CONNECT_PATIENCE, async {
         loop {
             tokio::time::sleep(QUICK_CONNECT_POLL).await;

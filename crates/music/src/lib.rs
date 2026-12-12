@@ -1279,6 +1279,26 @@ pub enum SignInPrompt {
 }
 
 pub type PromptSink = Arc<dyn Fn(SignInPrompt) + Send + Sync>;
+
+/// Opens a sign-in page in the system browser. On Android the `open` crate's
+/// xdg-open handlers do not exist, so fire an ACTION_VIEW intent through `am`;
+/// without this, sign-in silently never opens a browser and the OAuth
+/// localhost listener waits forever.
+pub fn open_browser(url: &str) {
+    #[cfg(target_os = "android")]
+    {
+        let result = std::process::Command::new("/system/bin/am")
+            .args(["start", "-a", "android.intent.action.VIEW", "-d", url])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Err(error) = result {
+            log::warn!("cannot open browser for sign-in: {error}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    open::that_in_background(url);
+}
 pub type InputSource = tokio::sync::mpsc::UnboundedReceiver<String>;
 
 /// One page of a listing that arrives in pieces. `total` is how long the whole listing will
