@@ -28,6 +28,14 @@ sonora = [
     "dep:storage",
     "dep:ui",
     "dep:views",
+    "dep:spotify",
+    "dep:apple",
+    "dep:youtube",
+    "dep:subsonic",
+    "dep:deezer",
+    "dep:tidal",
+    "dep:local",
+    "dep:lyric-sources",
 ]
 
 [dependencies]
@@ -72,3 +80,12 @@ state = { path = "../../../sonora-src/crates/state", features = ["bundled-sqlite
 storage = { path = "../../../sonora-src/crates/storage", optional = true }
 ui = { path = "../../../sonora-src/crates/ui", optional = true }
 views = { path = "../../../sonora-src/crates/views", optional = true }
+
+spotify = { path = "../../../sonora-src/crates/spotify", optional = true }
+apple = { path = "../../../sonora-src/crates/apple", optional = true }
+youtube = { path = "../../../sonora-src/crates/youtube", optional = true }
+subsonic = { path = "../../../sonora-src/crates/subsonic", optional = true }
+deezer = { path = "../../../sonora-src/crates/deezer", optional = true }
+tidal = { path = "../../../sonora-src/crates/tidal", optional = true }
+local = { path = "../../../sonora-src/crates/local", optional = true }
+lyric-sources = { path = "../../../sonora-src/crates/lyric-sources", optional = true }

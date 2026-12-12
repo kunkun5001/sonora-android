@@ -19,9 +19,132 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    BackgroundExecutor, ForegroundExecutor, PlatformDispatcher, Priority, PriorityQueueReceiver,
-    PriorityQueueSender, RunnableVariant,
+    BackgroundExecutor, ForegroundExecutor, PlatformDispatcher, Priority, RunnableVariant,
 };
+
+/// Minimal priority queue: gpui only re-exports its own on Windows/Linux/Wasm, so Android
+/// carries this small equivalent (three FIFO lanes, blocking receive for workers).
+mod queue {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    use gpui::Priority;
+
+    struct State<T> {
+        lanes: [VecDeque<T>; 3],
+        senders: usize,
+        receivers: usize,
+    }
+
+    struct Shared<T> {
+        state: Mutex<State<T>>,
+        ready: Condvar,
+    }
+
+    pub struct PriorityQueueSender<T> {
+        shared: Arc<Shared<T>>,
+    }
+
+    pub struct PriorityQueueReceiver<T> {
+        shared: Arc<Shared<T>>,
+    }
+
+    fn lane(priority: Priority) -> usize {
+        match priority {
+            Priority::RealtimeAudio | Priority::High => 0,
+            Priority::Medium => 1,
+            Priority::Low => 2,
+        }
+    }
+
+    impl<T> PriorityQueueReceiver<T> {
+        pub fn new() -> (PriorityQueueSender<T>, Self) {
+            let shared = Arc::new(Shared {
+                state: Mutex::new(State {
+                    lanes: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
+                    senders: 1,
+                    receivers: 1,
+                }),
+                ready: Condvar::new(),
+            });
+            (
+                PriorityQueueSender {
+                    shared: shared.clone(),
+                },
+                Self { shared },
+            )
+        }
+
+        fn pop_locked(state: &mut State<T>) -> Option<T> {
+            state.lanes.iter_mut().find_map(|lane| lane.pop_front())
+        }
+
+        pub fn try_pop(&mut self) -> Result<Option<T>, ()> {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(Self::pop_locked(&mut state))
+        }
+
+        pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
+            std::iter::from_fn(move || {
+                let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(item) = Self::pop_locked(&mut state) {
+                        return Some(item);
+                    }
+                    if state.senders == 0 {
+                        return None;
+                    }
+                    state = self
+                        .shared
+                        .ready
+                        .wait(state)
+                        .unwrap_or_else(|e| e.into_inner());
+                }
+            })
+        }
+    }
+
+    impl<T> Clone for PriorityQueueReceiver<T> {
+        fn clone(&self) -> Self {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.receivers += 1;
+            Self {
+                shared: self.shared.clone(),
+            }
+        }
+    }
+
+    impl<T> Drop for PriorityQueueReceiver<T> {
+        fn drop(&mut self) {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.receivers -= 1;
+        }
+    }
+
+    impl<T> PriorityQueueSender<T> {
+        pub fn send(&self, priority: Priority, item: T) -> Result<(), T> {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.receivers == 0 {
+                return Err(item);
+            }
+            state.lanes[lane(priority)].push_back(item);
+            drop(state);
+            self.shared.ready.notify_one();
+            Ok(())
+        }
+    }
+
+    impl<T> Drop for PriorityQueueSender<T> {
+        fn drop(&mut self) {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.senders -= 1;
+            drop(state);
+            self.shared.ready.notify_all();
+        }
+    }
+}
+
+use queue::{PriorityQueueReceiver, PriorityQueueSender};
 
 const MIN_THREADS: usize = 2;
 

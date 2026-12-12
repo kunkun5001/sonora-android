@@ -21,7 +21,8 @@ use gpui::{Action, Keymap};
 use gpui::{
     AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
     ForegroundExecutor, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformGestures, PlatformKeyboardLayout, PlatformTextSystem, ThermalState, WindowAppearance,
+    OperatingSystem, PlatformGestures, PlatformInfo, PlatformKeyboardLayout, PlatformTarget,
+    PlatformTextSystem, ThermalState, WindowAppearance,
     WindowParams,
 };
 
@@ -378,7 +379,16 @@ impl Platform for AndroidPlatform {
 
     fn set_cursor_style(&self, _style: CursorStyle) {}
 
+    fn platform_info(&self) -> PlatformInfo {
+        PlatformInfo {
+            os: OperatingSystem::Android,
+            target: PlatformTarget::Native,
+        }
+    }
+
     fn hide_cursor_until_mouse_moves(&self) {}
+
+    fn show_cursor(&self) {}
 
     fn is_cursor_visible(&self) -> bool {
         // No cursor unless a mouse is paired; assume hidden so nothing waits on hover.

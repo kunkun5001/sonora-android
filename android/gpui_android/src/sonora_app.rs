@@ -127,32 +127,34 @@ pub fn run() {
             }
         };
         let database = storage::Database::standard();
+        let spotify = Arc::new(spotify::SpotifyProvider::from_env());
         let providers: Vec<Arc<dyn music::MusicProvider>> = vec![
-            Arc::new(music::spotify::SpotifyProvider::from_env()),
-            Arc::new(music::apple::AppleProvider::new()),
-            Arc::new(music::youtube::YouTubeProvider::new()),
-            Arc::new(music::subsonic::SubsonicProvider::new()),
-            Arc::new(music::deezer::DeezerProvider::new()),
-            Arc::new(music::tidal::TidalProvider::new()),
+            spotify.clone(),
+            Arc::new(apple::AppleProvider::new()),
+            Arc::new(youtube::YouTubeProvider::new()),
+            Arc::new(subsonic::SubsonicProvider::new()),
+            Arc::new(deezer::DeezerProvider::new()),
+            Arc::new(tidal::TidalProvider::new()),
         ];
         let local_provider: Arc<dyn music::MusicProvider> =
-            Arc::new(music::local::LocalProvider::new(
+            Arc::new(local::LocalProvider::new(
                 dirs::cache_dir()
                     .unwrap_or_else(std::env::temp_dir)
                     .join("sonora"),
                 database.clone(),
                 storage::Cache::standard(),
             ));
+        let lyrics_http = music::tls::client();
         let lyrics: Vec<Arc<dyn LyricsProvider>> = vec![
-            Arc::new(music::local::LocalLyrics),
-            Arc::new(music::subsonic::SubsonicLyrics::new()),
-            Arc::new(music::spotify::SpotifyLyrics::from_env()),
-            Arc::new(music::youtube::YouTubeLyrics::new()),
-            Arc::new(music::binimum::Binimum::new()),
-            Arc::new(music::musixmatch::Musixmatch::new()),
-            Arc::new(music::lrclib::LrcLib::new()),
-            Arc::new(music::kugou::Kugou::new()),
-            Arc::new(music::netease::NetEase::new()),
+            Arc::new(local::LocalLyrics),
+            Arc::new(subsonic::SubsonicLyrics::new()),
+            Arc::new(spotify.lyrics()),
+            Arc::new(youtube::YouTubeLyrics::new()),
+            Arc::new(lyric_sources::lrcred::LrcRed::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::unison::Unison::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::lrclib::LrcLib::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::kugou::Kugou::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::netease::NetEase::new(lyrics_http)),
         ];
 
         state::init(cx, io, database, providers, local_provider, lyrics);
@@ -163,7 +165,7 @@ pub fn run() {
         // skips that crate, so bind the editing keys here. Without them the synthesized
         // Backspace/Delete events never reach the focused field.
         let bound = Sonora::global(cx).settings.read(cx).keybinds().clone();
-        cx.bind_keys(input::bindings(&bound));
+        cx.bind_keys(input::bindings(&bound, cx));
 
         let startup = Sonora::global(cx).settings.read(cx).startup().to_owned();
         let start = Screen::from_id(&startup)
@@ -197,7 +199,7 @@ pub fn run() {
         let playback_for_window = Sonora::global(cx).playback.clone();
         let queue_for_window = Sonora::global(cx).queue.clone();
 
-        cx.open_window(WindowOptions::default(), move |window, cx| {
+        let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
             window.set_rem_size(cx.theme().font_size);
             let root = cx.new(|cx| {
                 Root::new(
@@ -210,8 +212,13 @@ pub fn run() {
                 )
             });
             cx.new(|_| AndroidShell { root })
+        });
+        cx.spawn(async move |_| {
+            opening
+                .await
+                .expect("failed to open the Android window");
         })
-        .expect("failed to open the Android window");
+        .detach();
 
         restore_session.update(cx, |session, cx| session.restore(cx));
         cx.activate(true);

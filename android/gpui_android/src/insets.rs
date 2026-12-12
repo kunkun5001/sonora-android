@@ -13,7 +13,7 @@
 //! `getSystemWindowInsetTop()` etc.; since our floor is 26 (cpal) but AAudio work is API 26+,
 //! both paths are needed if we support Android 8–10 properly.
 
-use gpui::{Edges, WindowInsets, px};
+use gpui::{Corners, Edges, WindowInsets, px};
 
 /// From Kotlin: the raw inset values in physical pixels, already resolved for the current
 /// orientation and cutout.
@@ -43,6 +43,7 @@ pub fn to_window_insets(raw: RawInsets, density: f32) -> WindowInsets {
             right: px(0.),
             bottom: px(raw.ime_bottom_px / d),
         },
+        corner_radii: Corners::default(),
     }
 }
 
