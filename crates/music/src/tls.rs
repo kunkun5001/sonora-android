@@ -12,6 +12,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+#[cfg(not(target_os = "android"))]
 use rustls_platform_verifier::Verifier;
 
 /// The setup reqwest would build for a client with its defaults, around the shared verifier.
@@ -25,6 +26,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+#[cfg(not(target_os = "android"))]
 /// The platform verifier, made the first time a handshake needs it.
 struct Roots {
     provider: Arc<CryptoProvider>,
@@ -46,6 +48,7 @@ pub fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Roots {
     fn verifier(&self) -> Result<&Verifier, rustls::Error> {
         self.verifier
@@ -55,12 +58,14 @@ impl Roots {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl fmt::Debug for Roots {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Roots").finish_non_exhaustive()
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl ServerCertVerifier for Roots {
     fn verify_server_cert(
         &self,
@@ -113,7 +118,29 @@ fn config() -> Option<ClientConfig> {
     let provider = CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    let roots = Arc::new(Roots {
+    // On Android the platform verifier runs in the Java heap and downloads a CRL per
+    // handshake; under library/artwork load that OOMs the 256MB heap and every TLS
+    // handshake fails. Verify against the bundled Mozilla roots in Rust instead.
+    #[cfg(target_os = "android")]
+    let verifier: Arc<dyn ServerCertVerifier> = {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        match rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        {
+            Ok(verifier) => verifier,
+            Err(error) => {
+                log::warn!("tls: cannot build webpki verifier: {error}");
+                return None;
+            }
+        }
+    };
+    #[cfg(not(target_os = "android"))]
+    let verifier: Arc<dyn ServerCertVerifier> = Arc::new(Roots {
         provider: provider.clone(),
         verifier: OnceLock::new(),
     });
@@ -122,7 +149,7 @@ fn config() -> Option<ClientConfig> {
         .inspect_err(|error| log::warn!("tls: cannot share one tls setup: {error}"))
         .ok()?
         .dangerous()
-        .with_custom_certificate_verifier(roots)
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Some(config)

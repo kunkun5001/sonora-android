@@ -31,5 +31,8 @@ tempfile.workspace = true
 tokio.workspace = true
 widevine.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots.workspace = true
+
 [lints]
 workspace = true

@@ -10,7 +10,7 @@
         android:label="Sonora"
         android:hasCode="true"
         android:hardwareAccelerated="true"
-        android:largeHeap="false">
+        android:largeHeap="true">
 
         <!--
           configChanges is the line that decides whether rotation restarts the app.
