@@ -1280,20 +1280,26 @@ pub enum SignInPrompt {
 
 pub type PromptSink = Arc<dyn Fn(SignInPrompt) + Send + Sync>;
 
-/// Opens a sign-in page in the system browser. On Android the `open` crate's
-/// xdg-open handlers do not exist, so fire an ACTION_VIEW intent through `am`;
-/// without this, sign-in silently never opens a browser and the OAuth
-/// localhost listener waits forever.
+/// Platform hook for opening a URL in the system browser, registered by the
+/// Android entry point (`gpui_android`). This crate cannot depend on the
+/// platform crate, so the platform registers its in-process ACTION_VIEW
+/// intent bridge here instead. Shelling out to `/system/bin/am` does not
+/// work: Horizon OS denies it (`package=com.android.shell does not belong
+/// to uid=...`), so the browser never opens and OAuth waits forever.
+static BROWSER_OPENER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Registers the platform browser opener. Called once at startup on Android.
+pub fn set_browser_opener(opener: fn(&str)) {
+    let _ = BROWSER_OPENER.set(opener);
+}
+
+/// Opens a sign-in page in the system browser.
 pub fn open_browser(url: &str) {
     #[cfg(target_os = "android")]
     {
-        let result = std::process::Command::new("/system/bin/am")
-            .args(["start", "-a", "android.intent.action.VIEW", "-d", url])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        if let Err(error) = result {
-            log::warn!("cannot open browser for sign-in: {error}");
+        match BROWSER_OPENER.get() {
+            Some(opener) => opener(url),
+            None => log::warn!("cannot open browser for sign-in: no platform opener registered"),
         }
     }
     #[cfg(not(target_os = "android"))]

@@ -89,6 +89,9 @@ pub fn is_running() -> bool {
 
 pub fn run() {
     set_android_dirs();
+    // Sign-in pages (Spotify/Tidal/scrobble/Jellyfin) open through the
+    // in-process Kotlin bridge; `am` subprocesses are denied on Horizon OS.
+    music::set_browser_opener(crate::java::open_url);
 
     if is_running() {
         // A second Activity was created before the old one was destroyed (a quick
