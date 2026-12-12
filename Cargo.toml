@@ -228,7 +228,9 @@ souvlaki = "0.9"
 sys-locale = "0.3"
 # `id3v2` lets the probe skip an ID3v2 tag, so an MP3 whose cover art outgrows the 1 MiB
 # probe window still opens.
-symphonia = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a", default-features = false, features = [
+# crates-io, not the sonorahq fork: rodio (git) links crates-io symphonia-core, and
+# without [patch] at the gpui build root the two symphonia-core copies split traits.
+symphonia = { version = "0.6.1", default-features = false, features = [
     "aac",
     "id3v2",
     "mkv",
