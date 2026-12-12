@@ -266,6 +266,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
 tokio-tungstenite = { version = "0.30", default-features = false, features = [
     "connect",
     "rustls-tls-native-roots",
+    # Android has no filesystem trust store for `rustls-native-certs`, so the native-roots
+    # feature alone makes every wss:// connection fail with "no native root CA certificates
+    # found". The bundled roots keep the session server reachable there; desktops still get
+    # their native roots as well.
+    "rustls-tls-webpki-roots",
 ] }
 
 [patch.crates-io]
@@ -353,3 +358,7 @@ opt-level = 3
 
 [profile.dev.package.rusty_aac]
 opt-level = 3
+
+[patch."https://github.com/sonorahq/gpui"]
+gpui = { git = "https://git.sad.ovh/sonora-nx/gpui.git", branch = "main" }
+gpui_platform = { git = "https://git.sad.ovh/sonora-nx/gpui.git", branch = "main", default-features = false }

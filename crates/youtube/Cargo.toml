@@ -27,5 +27,10 @@ tokio.workspace = true
 tokio-rustls.workspace = true
 ytmusic.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+# ytmusic depends on the non-bindgen rquickjs-sys build, which has no Android bindings.
+# This direct dependency unifies the feature on so bindgen generates them.
+rquickjs-sys = { version = "=0.12.2", features = ["bindgen"] }
+
 [lints]
 workspace = true

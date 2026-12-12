@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
@@ -16,10 +16,14 @@ use crate::{Cover, Io, Playback, PlaybackState, Queue, Repeat, Sonora, join};
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod mpris;
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod souvlaki;
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(target_os = "android")]
+use self::android::Controls;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use self::souvlaki::Controls;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use mpris::Controls;
@@ -62,6 +66,79 @@ enum Command {
     Repeat(Repeat),
 }
 
+/// A media-control request that can come from outside this module. Android's media session
+/// callback uses it; the desktop paths still feed [`Command`] through their own channels.
+pub enum MediaCommand {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Seek(Duration),
+}
+
+impl From<MediaCommand> for Command {
+    fn from(command: MediaCommand) -> Self {
+        match command {
+            MediaCommand::Play => Command::Play,
+            MediaCommand::Pause => Command::Pause,
+            MediaCommand::Toggle => Command::Toggle,
+            MediaCommand::Next => Command::Next,
+            MediaCommand::Previous => Command::Previous,
+            MediaCommand::Seek(at) => Command::Seek(at),
+        }
+    }
+}
+
+/// A platform's media notification. Android supplies one from `gpui_android`; the desktop
+/// implementations live here because `souvlaki` and MPRIS are their own backends.
+pub trait MediaSink: Send + 'static {
+    fn describe(
+        &mut self,
+        title: Option<&str>,
+        artist: Option<&str>,
+        album: Option<&str>,
+        duration: Option<Duration>,
+        cover: Option<&str>,
+    );
+    /// `playing` is false when paused; `stopped` is true when there is no track to show.
+    fn playback(&mut self, playing: bool, stopped: bool, at: Duration);
+    fn seeked(&mut self, _at: Duration) {}
+    fn set_volume(&mut self, _level: f64) {}
+    fn set_shuffle(&mut self, _on: bool) {}
+    fn set_repeat(&mut self, _repeat: Repeat) {}
+}
+
+static MEDIA_SINK: Mutex<Option<Box<dyn MediaSink>>> = Mutex::new(None);
+static MEDIA_COMMANDS: Mutex<Option<mpsc::UnboundedSender<Command>>> = Mutex::new(None);
+
+/// Registers the process's media-notification sink. The Android app calls this before
+/// [`attach`]; the other platforms do not need one.
+pub fn set_media_sink(sink: Box<dyn MediaSink>) {
+    *MEDIA_SINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+}
+
+/// Takes the registered sink. The Android [`Controls`] owns it from then on.
+#[cfg(target_os = "android")]
+fn take_media_sink() -> Option<Box<dyn MediaSink>> {
+    MEDIA_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+}
+
+/// Delivers a media-control request from outside the state machine, such as Android's
+/// notification buttons.
+pub fn media_command(command: MediaCommand) {
+    if let Some(sender) = MEDIA_COMMANDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        sender.send(command.into()).ok();
+    }
+}
+
 /// Publishes what plays to the system media controls and carries their requests back. The
 /// window handle is only read on Windows, where the controls hang off the window.
 pub fn attach(hwnd: Option<*mut c_void>, cx: &mut App) {
@@ -69,6 +146,7 @@ pub fn attach(hwnd: Option<*mut c_void>, cx: &mut App) {
         return;
     }
     let (sender, receiver) = mpsc::unbounded_channel();
+    *MEDIA_COMMANDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender.clone());
     let controls = match Controls::new(hwnd, sender, cx) {
         Ok(controls) => controls,
         Err(error) => {

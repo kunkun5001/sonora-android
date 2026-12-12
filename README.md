@@ -1,3 +1,9 @@
+> [!WARNING]
+> **Unofficial Android fork.** This repository is a community fork of
+> [sonorahq/sonora](https://github.com/sonorahq/sonora) that adds an experimental
+> Android backend (via the sonora-nx forks). It is not affiliated with or endorsed
+> by SonoraHQ. For the official app, use upstream.
+
 <div align="center">
 
 <img src="./.github/readme-icon.svg" alt="" width="60" height="60">

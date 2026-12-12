@@ -113,7 +113,9 @@ pub use releases::{
     NewRelease, ReleaseGroup, ReleaseKind, ReleasePeriod, Releases, ReleasesState,
     groups as release_groups,
 };
-pub use remote::{Remote, attach as attach_remote};
+pub use remote::{
+    MediaCommand, MediaSink, Remote, attach as attach_remote, media_command, set_media_sink,
+};
 pub use reposts::Reposts;
 pub use requirements::{Requirement, Requirements};
 pub use scan::Scan;

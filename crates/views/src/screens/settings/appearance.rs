@@ -500,7 +500,14 @@ impl SettingsView {
     fn decoration_slots() -> Vec<Slot> {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let slots = vec![Slot::ServerSideDecorations, Slot::Side];
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+        #[cfg(target_os = "android")]
+        let slots = Vec::new();
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "macos",
+            target_os = "android"
+        )))]
         let slots = vec![Slot::Decorations, Slot::Side];
         #[cfg(target_os = "macos")]
         let slots = vec![Slot::Decorations];
