@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# gpui_android (sonora-nx) enables this; upstream now bundles rusqlite by default
+# (workspace rusqlite has features = ["bundled"]), so this only forwards it.
+bundled-sqlite = ["rusqlite/bundled"]
+
 [dependencies]
 anyhow.workspace = true
 artwork.workspace = true
