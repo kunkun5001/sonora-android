@@ -33,6 +33,52 @@ jobs:
           git clone "$SONORA_REPO" sonora-src
           git -C sonora-src checkout "$SONORA_REF"
 
+      - name: Patch gpui_android to load system CJK fonts (fix Japanese tofu)
+        run: |
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("gpui/crates/gpui_android/src/text_system.rs")
+          s = p.read_text()
+          anchor = '    "/system/fonts/RobotoCondensed-Regular.ttf",\n'
+          assert anchor in s, "SYSTEM_FONTS anchor not found"
+          extra = anchor + "".join(
+              '    "%s",\n' % path
+              for path in [
+                  "/system/fonts/NotoSansCJK-Regular.ttc",
+                  "/system/fonts/NotoSansCJK-Bold.ttc",
+                  "/product/fonts/NotoSansCJK-Regular.ttc",
+                  "/system/fonts/NotoColorEmoji.ttf",
+              ]
+          )
+          s = s.replace(anchor, extra, 1)
+          scan_anchor = "        if loaded.is_empty() {"
+          assert scan_anchor in s, "loaded.is_empty anchor not found"
+          scan_lines = [
+              '        for dir in ["/system/fonts", "/product/fonts"] {',
+              '            if let Ok(entries) = std::fs::read_dir(dir) {',
+              '                for entry in entries.flatten() {',
+              '                    let file_name = entry.file_name().to_string_lossy().into_owned();',
+              '                    let name = file_name.to_lowercase();',
+              '                    if (name.contains("cjk") || name.contains("notosansjp"))',
+              '                        && !SYSTEM_FONTS.iter().any(|p| p.ends_with(&file_name))',
+              '                    {',
+              '                        if let Ok(bytes) = std::fs::read(entry.path()) {',
+              '                            log::info!("loading extra CJK font {:?}", entry.path());',
+              '                            loaded.push(Cow::Owned(bytes));',
+              '                        }',
+              '                    }',
+              '                }',
+              '            }',
+              '        }',
+              '',
+          ]
+          scan = "\n".join(scan_lines) + "\n"
+          s = s.replace(scan_anchor, scan + scan_anchor, 1)
+          p.write_text(s)
+          print("patched text_system.rs")
+          PYEOF
+          grep -A6 RobotoCondensed gpui/crates/gpui_android/src/text_system.rs
+
       - name: Set up JDK 21
         uses: actions/setup-java@v5
         with:
