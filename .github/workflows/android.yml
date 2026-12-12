@@ -9,8 +9,6 @@ permissions:
   contents: read
 
 env:
-  SONORA_REPO: https://git.sad.ovh/sonora-nx/sonora.git
-  SONORA_REF: 74232572
   GPUI_REPO: https://git.sad.ovh/sonora-nx/gpui.git
   GPUI_REF: 816b8e7
   NDK_VERSION: 28.0.13004108
@@ -26,12 +24,17 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.* /opt/ghc /usr/local/share/boost || true
           df -h /
 
-      - name: Clone GPUI fork and Sonora fork
+      # This repo is the Sonora fork (Android changes committed directly);
+      # check it out as the sonora-src sibling gpui_android expects.
+      - name: Check out this repository as sonora-src
+        uses: actions/checkout@v4
+        with:
+          path: sonora-src
+
+      - name: Clone GPUI fork
         run: |
           git clone "$GPUI_REPO" gpui
           git -C gpui checkout "$GPUI_REF"
-          git clone "$SONORA_REPO" sonora-src
-          git -C sonora-src checkout "$SONORA_REF"
 
       - name: Patch gpui_android to load system CJK fonts (fix Japanese tofu)
         run: |
@@ -78,6 +81,135 @@ jobs:
           print("patched text_system.rs")
           PYEOF
           grep -A6 RobotoCondensed gpui/crates/gpui_android/src/text_system.rs
+
+      - name: Patch gpui open_url + clipboard for Android
+        run: |
+          python3 - <<'PYEOF'
+          import pathlib
+
+          def patch(path, pairs):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              for old, new in pairs:
+                  assert old in s, f"anchor not found in {path}: {old[:80]!r}"
+                  s = s.replace(old, new, 1)
+              p.write_text(s)
+              print("patched", path)
+
+          # 1. Kotlin bridge: openUrl via ACTION_VIEW, setClipboard via ClipboardManager
+          patch(
+              "gpui/crates/gpui_android/android/app/src/main/kotlin/dev/sonora/android/SonoraBridge.kt",
+              [
+                  (
+                      "import android.content.Context\n",
+                      "import android.content.ClipData\n"
+                      "import android.content.ClipboardManager\n"
+                      "import android.content.Context\n"
+                      "import android.content.Intent\n"
+                      "import android.net.Uri\n",
+                  ),
+                  (
+                      "    fun moveTaskToBack() {",
+                      """    fun openUrl(url: String) {
+                  try {
+                      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      context.startActivity(intent)
+                  } catch (e: Exception) {
+                      Log.w("SonoraBridge", "openUrl failed: $e")
+                  }
+              }
+
+              fun setClipboard(text: String) {
+                  try {
+                      val clipboard =
+                          context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      clipboard.setPrimaryClip(ClipData.newPlainText("Sonora", text))
+                  } catch (e: Exception) {
+                      Log.w("SonoraBridge", "setClipboard failed: $e")
+                  }
+              }
+
+              fun moveTaskToBack() {""",
+                  ),
+              ],
+          )
+
+          # 2. Rust JNI side: java::open_url / java::set_clipboard
+          patch(
+              "gpui/crates/gpui_android/src/java.rs",
+              [
+                  (
+                      "/// Send the app to the background.",
+                      """fn bridge_string_arg(method: &str, value: &str) {
+              with_bridge(|env, bridge| {
+                  let Ok(text) = env.new_string(value) else {
+                      log::warn!("cannot create a string argument for SonoraBridge.{method}");
+                      return;
+                  };
+                  let args = [JValue::Object(&text)];
+                  if let Err(error) =
+                      env.call_method(bridge.as_obj(), method, "(Ljava/lang/String;)V", &args)
+                  {
+                      log::warn!("SonoraBridge.{method} failed: {error}");
+                  }
+                  clear_exception(env);
+              });
+          }
+
+          /// Open a URL in the system browser (ACTION_VIEW intent).
+          pub fn open_url(url: &str) {
+              bridge_string_arg("openUrl", url);
+          }
+
+          /// Put text on the system clipboard.
+          pub fn set_clipboard(text: &str) {
+              bridge_string_arg("setClipboard", text);
+          }
+
+          /// Send the app to the background.""",
+                  ),
+              ],
+          )
+
+          # 3. Platform: open_url and clipboard write instead of todo!()
+          patch(
+              "gpui/crates/gpui_android/src/platform.rs",
+              [
+                  (
+                      """    fn open_url(&self, url: &str) {
+                  // todo!(): startActivity(Intent.ACTION_VIEW, Uri.parse(url)) via JNI.
+                  let _ = url;
+                  todo!()
+              }""",
+                      """    fn open_url(&self, url: &str) {
+                  crate::java::open_url(url);
+              }""",
+                  ),
+                  (
+                      """    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+                  todo!("ClipboardManager.getPrimaryClip via JNI")
+              }""",
+                      """    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+                  // Reading needs a ClipboardManager bridge call; not wired yet. Returning None
+                  // keeps paste a no-op instead of panicking the UI thread.
+                  None
+              }""",
+                  ),
+                  (
+                      """    fn write_to_clipboard(&self, _item: ClipboardItem) {
+                  todo!("ClipboardManager.setPrimaryClip via JNI")
+              }""",
+                      """    fn write_to_clipboard(&self, item: ClipboardItem) {
+                  if let Some(text) = item.text() {
+                      crate::java::set_clipboard(&text);
+                  }
+              }""",
+                  ),
+              ],
+          )
+
+          PYEOF
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
