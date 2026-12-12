@@ -200,7 +200,9 @@ raw-window-handle = "0.6"
 resvg = { version = "0.50", default-features = false }
 ring = "0.17"
 roxmltree = "0.21"
-rodio = { version = "0.22", default-features = false, features = [
+# Direct git dep (not only [patch.crates-io]): the Android build root is the gpui
+# workspace, where this workspace's patches are ignored.
+rodio = { git = "https://github.com/sonorahq/rodio", rev = "aae5ad20127b258f293c1a073d3692bfa81c52ac", default-features = false, features = [
     "playback",
     "experimental",
 ] }
@@ -226,7 +228,7 @@ souvlaki = "0.9"
 sys-locale = "0.3"
 # `id3v2` lets the probe skip an ID3v2 tag, so an MP3 whose cover art outgrows the 1 MiB
 # probe window still opens.
-symphonia = { version = "0.6.1", default-features = false, features = [
+symphonia = { git = "https://github.com/sonorahq/Symphonia", rev = "b8600e881fdecd27a77925b7f74119efa8630c3a", default-features = false, features = [
     "aac",
     "id3v2",
     "mkv",
@@ -248,7 +250,7 @@ pulseaudio = "0.3.2"
 # Without a provider of its own, so reqwest stops compiling aws-lc-rs beside the ring every client
 # uses. The fork's sonora branch adds the feature, which upstream PR #12 (branch tls-features)
 # proposes, and several music folders per request (sonorahq/opensubsonic-rs, branch sonora).
-opensubsonic = { version = "0.7", default-features = false, features = ["rustls-no-provider"] }
+opensubsonic = { git = "https://github.com/sonorahq/opensubsonic-rs", rev = "addaa7a4a17b796cc3b6d4bcdea2aa9559d6132c", default-features = false, features = ["rustls-no-provider"] }
 tokio = { version = "1.54", features = [
     "rt-multi-thread",
     "net",
