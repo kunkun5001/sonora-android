@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  GPUI_REPO: https://git.sad.ovh/sonora-nx/gpui.git
-  GPUI_REF: 816b8e7
+  GPUI_REPO: https://github.com/sonorahq/gpui.git
+  GPUI_REF: 2dec30604ae1f0bb135788f45348f152d5a59ae5
   NDK_VERSION: 28.0.13004108
   RUST_TOOLCHAIN: 1.100.0
   # Override gpui/rust-toolchain.toml (pins 1.98.1, which lacks DropGuard
@@ -39,179 +39,49 @@ jobs:
           git clone "$GPUI_REPO" gpui
           git -C gpui checkout "$GPUI_REF"
 
-      - name: Patch gpui_android to load system CJK fonts (fix Japanese tofu)
+      - name: Inject vendored gpui_android into gpui workspace
         run: |
+          cp -r sonora-src/android/gpui_android gpui/crates/gpui_android
           python3 - <<'PYEOF'
           import pathlib
-          p = pathlib.Path("gpui/crates/gpui_android/src/text_system.rs")
+          p = pathlib.Path("gpui/Cargo.toml")
           s = p.read_text()
-          anchor = '    "/system/fonts/RobotoCondensed-Regular.ttf",\n'
-          assert anchor in s, "SYSTEM_FONTS anchor not found"
-          extra = anchor + "".join(
-              '    "%s",\n' % path
-              for path in [
-                  "/system/fonts/NotoSansCJK-Regular.ttc",
-                  "/system/fonts/NotoSansCJK-Bold.ttc",
-                  "/product/fonts/NotoSansCJK-Regular.ttc",
-                  "/system/fonts/NotoColorEmoji.ttf",
-              ]
-          )
-          s = s.replace(anchor, extra, 1)
-          scan_anchor = "        if loaded.is_empty() {"
-          assert scan_anchor in s, "loaded.is_empty anchor not found"
-          scan_lines = [
-              '        for dir in ["/system/fonts", "/product/fonts"] {',
-              '            if let Ok(entries) = std::fs::read_dir(dir) {',
-              '                for entry in entries.flatten() {',
-              '                    let file_name = entry.file_name().to_string_lossy().into_owned();',
-              '                    let name = file_name.to_lowercase();',
-              '                    if (name.contains("cjk") || name.contains("notosansjp"))',
-              '                        && !SYSTEM_FONTS.iter().any(|p| p.ends_with(&file_name))',
-              '                    {',
-              '                        if let Ok(bytes) = std::fs::read(entry.path()) {',
-              '                            log::info!("loading extra CJK font {:?}", entry.path());',
-              '                            loaded.push(Cow::Owned(bytes));',
-              '                        }',
-              '                    }',
-              '                }',
-              '            }',
-              '        }',
-              '',
-          ]
-          scan = "\n".join(scan_lines) + "\n"
-          s = s.replace(scan_anchor, scan + scan_anchor, 1)
+          anchor = '    "crates/gpui",\n'
+          assert anchor in s
+          s = s.replace(anchor, anchor + '    "crates/gpui_android",\n', 1)
+          s += '\n[patch."https://github.com/sonorahq/gpui"]\n'
+          s += 'gpui = { path = "crates/gpui" }\n'
+          s += 'gpui_platform = { path = "crates/gpui_platform" }\n'
           p.write_text(s)
-          print("patched text_system.rs")
-          PYEOF
-          grep -A6 RobotoCondensed gpui/crates/gpui_android/src/text_system.rs
 
-      - name: Patch gpui open_url + clipboard for Android
-        run: |
-          python3 - <<'PYEOF'
-          import pathlib
+          p = pathlib.Path("gpui/crates/gpui_renderer_wgpu/src/wgpu_context.rs")
+          s = p.read_text()
+          cfg = ('    #[cfg(all(\n'
+                 '        not(target_family = "wasm"),\n'
+                 '        any(test, feature = "bench-support", feature = "test-support")\n'
+                 '    ))]\n')
+          assert cfg + "    pub(crate) fn new_headless()" in s, "new_headless anchor"
+          s = s.replace(cfg + "    pub(crate) fn new_headless()", "    pub fn new_headless()", 1)
+          assert cfg + "    fn create_headless()" in s, "create_headless anchor"
+          s = s.replace(cfg + "    fn create_headless()", "    fn create_headless()", 1)
+          anchor3 = "    pub fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {"
+          assert anchor3 in s
+          helper = pathlib.Path("sonora-src/android/headless_with_display.rs.txt").read_text()
+          s = s.replace(anchor3, helper + "\n" + anchor3, 1)
+          # headless_target_format is cfg-gated the same way
+          assert cfg in s, "headless_target_format cfg"
+          s = s.replace(cfg, "", 1)
+          p.write_text(s)
+          print("patched wgpu_context.rs")
 
-          def patch(path, pairs):
-              p = pathlib.Path(path)
-              s = p.read_text()
-              for old, new in pairs:
-                  assert old in s, f"anchor not found in {path}: {old[:80]!r}"
-                  s = s.replace(old, new, 1)
-              p.write_text(s)
-              print("patched", path)
-
-          # 1. Kotlin bridge: openUrl via ACTION_VIEW, setClipboard via ClipboardManager
-          patch(
-              "gpui/crates/gpui_android/android/app/src/main/kotlin/dev/sonora/android/SonoraBridge.kt",
-              [
-                  (
-                      "import android.content.Context\n",
-                      "import android.content.ClipData\n"
-                      "import android.content.ClipboardManager\n"
-                      "import android.content.Context\n"
-                      "import android.content.Intent\n"
-                      "import android.net.Uri\n",
-                  ),
-                  (
-                      "    fun moveTaskToBack() {",
-                      """    fun openUrl(url: String) {
-                  try {
-                      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                      context.startActivity(intent)
-                  } catch (e: Exception) {
-                      Log.w("SonoraBridge", "openUrl failed: $e")
-                  }
-              }
-
-              fun setClipboard(text: String) {
-                  try {
-                      val clipboard =
-                          context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      clipboard.setPrimaryClip(ClipData.newPlainText("Sonora", text))
-                  } catch (e: Exception) {
-                      Log.w("SonoraBridge", "setClipboard failed: $e")
-                  }
-              }
-
-              fun moveTaskToBack() {""",
-                  ),
-              ],
-          )
-
-          # 2. Rust JNI side: java::open_url / java::set_clipboard
-          patch(
-              "gpui/crates/gpui_android/src/java.rs",
-              [
-                  (
-                      "/// Send the app to the background.",
-                      """fn bridge_string_arg(method: &str, value: &str) {
-              with_bridge(|env, bridge| {
-                  let Ok(text) = env.new_string(value) else {
-                      log::warn!("cannot create a string argument for SonoraBridge.{method}");
-                      return;
-                  };
-                  let args = [JValue::Object(&text)];
-                  if let Err(error) =
-                      env.call_method(bridge.as_obj(), method, "(Ljava/lang/String;)V", &args)
-                  {
-                      log::warn!("SonoraBridge.{method} failed: {error}");
-                  }
-                  clear_exception(env);
-              });
-          }
-
-          /// Open a URL in the system browser (ACTION_VIEW intent).
-          pub fn open_url(url: &str) {
-              bridge_string_arg("openUrl", url);
-          }
-
-          /// Put text on the system clipboard.
-          pub fn set_clipboard(text: &str) {
-              bridge_string_arg("setClipboard", text);
-          }
-
-          /// Send the app to the background.""",
-                  ),
-              ],
-          )
-
-          # 3. Platform: open_url and clipboard write instead of todo!()
-          patch(
-              "gpui/crates/gpui_android/src/platform.rs",
-              [
-                  (
-                      """    fn open_url(&self, url: &str) {
-                  // todo!(): startActivity(Intent.ACTION_VIEW, Uri.parse(url)) via JNI.
-                  let _ = url;
-                  todo!()
-              }""",
-                      """    fn open_url(&self, url: &str) {
-                  crate::java::open_url(url);
-              }""",
-                  ),
-                  (
-                      """    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-                  todo!("ClipboardManager.getPrimaryClip via JNI")
-              }""",
-                      """    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-                  // Reading needs a ClipboardManager bridge call; not wired yet. Returning None
-                  // keeps paste a no-op instead of panicking the UI thread.
-                  None
-              }""",
-                  ),
-                  (
-                      """    fn write_to_clipboard(&self, _item: ClipboardItem) {
-                  todo!("ClipboardManager.setPrimaryClip via JNI")
-              }""",
-                      """    fn write_to_clipboard(&self, item: ClipboardItem) {
-                  if let Some(text) = item.text() {
-                      crate::java::set_clipboard(&text);
-                  }
-              }""",
-                  ),
-              ],
-          )
-
+          p = pathlib.Path("gpui/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs")
+          s = p.read_text()
+          anchor4 = '    #[cfg(target_family = "wasm")]\n    pub fn new_from_canvas('
+          assert anchor4 in s, "new_from_canvas anchor"
+          helper = pathlib.Path("sonora-src/android/new_with_atlas.rs.txt").read_text()
+          s = s.replace(anchor4, helper + anchor4, 1)
+          p.write_text(s)
+          print("patched wgpu_renderer.rs")
           PYEOF
 
       - name: Set up JDK 21
@@ -256,6 +126,7 @@ jobs:
         run: |
           set -o pipefail
           sed -i 's/targetSdk = 35/targetSdk = 32/' app/build.gradle.kts
+          curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.10.0/gradle/wrapper/gradle-wrapper.jar
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
