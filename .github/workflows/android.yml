@@ -12,7 +12,7 @@ env:
   GPUI_REPO: https://git.sad.ovh/sonora-nx/gpui.git
   GPUI_REF: 816b8e7
   NDK_VERSION: 28.0.13004108
-  RUST_TOOLCHAIN: 1.98.1
+  RUST_TOOLCHAIN: 1.100.0
 
 jobs:
   build:
