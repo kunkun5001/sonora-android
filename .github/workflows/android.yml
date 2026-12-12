@@ -128,6 +128,7 @@ jobs:
           sed -i 's/targetSdk = 35/targetSdk = 32/' app/build.gradle.kts
           curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.10.0/gradle/wrapper/gradle-wrapper.jar
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          chmod +x gradlew
           ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
           ls -lh "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
