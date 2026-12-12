@@ -1,0 +1,74 @@
+[package]
+name = "gpui_android"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+description = "Android platform backend for GPUI (vendored from sonora-nx/gpui, ported to sonorahq/gpui)"
+
+[lints]
+workspace = true
+
+[lib]
+# cdylib so the Activity can load it through JNI; rlib so gpui_platform can depend on it.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Log every surface validation result; useful when chasing rotation bugs.
+trace_surface = []
+# Bring-up feature: launch the real Sonora application instead of the hello-world demo.
+sonora = [
+    "dep:i18n",
+    "dep:icons",
+    "dep:input",
+    "dep:music",
+    "dep:router",
+    "dep:state",
+    "dep:storage",
+    "dep:ui",
+    "dep:views",
+]
+
+[dependencies]
+# Workspace dependencies, so versions cannot drift from the rest of the fork.
+anyhow.workspace = true
+log.workspace = true
+dirs = "6.0"
+accesskit.workspace = true
+uuid.workspace = true
+raw-window-handle.workspace = true
+smallvec.workspace = true
+futures.workspace = true
+
+# The fork itself. default-features = false is REQUIRED: the default feature set is
+# ["font-kit", "wayland", "x11", "windows-manifest"], and font-kit/wayland/x11 are
+# desktop-only and will not build for Android.
+gpui = { workspace = true, default-features = false }
+gpui_renderer_wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# ALooper is always available; ndk 0.9 has no `looper` feature. Audio belongs to music.
+ndk = { version = "0.9", features = ["nativewindow", "api-level-26"] }
+android_logger = "0.14"
+ndk-context = "0.1"
+ndk-sys = "0.6"
+jni = "0.21"
+jni022 = { package = "jni", version = "0.22" }
+rustls-platform-verifier = "0.7.1"
+libc.workspace = true
+reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# Sonora itself, only for the `sonora` bring-up feature. These path dependencies live in
+# the separate Sonora workspace; the fork's [patch] maps their git gpui back here.
+i18n = { path = "../../../sonora-src/crates/i18n", optional = true }
+icons = { path = "../../../sonora-src/crates/icons", optional = true }
+input = { path = "../../../sonora-src/crates/input", optional = true }
+music = { path = "../../../sonora-src/crates/music", optional = true }
+router = { path = "../../../sonora-src/crates/router", optional = true }
+state = { path = "../../../sonora-src/crates/state", features = ["bundled-sqlite"], optional = true }
+storage = { path = "../../../sonora-src/crates/storage", optional = true }
+ui = { path = "../../../sonora-src/crates/ui", optional = true }
+views = { path = "../../../sonora-src/crates/views", optional = true }

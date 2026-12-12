@@ -1,0 +1,342 @@
+package dev.sonora.android
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.content.res.Configuration
+import android.os.Build
+import android.util.Log
+import android.text.Editable
+import android.text.TextWatcher
+import android.os.Handler
+import android.os.Looper
+import android.view.Choreographer
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.core.view.OnApplyWindowInsetsListener
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The only Java the platform layer needs.
+ *
+ * Everything here exists to answer a question Rust cannot ask from native code: what are the
+ * insets, what is the density, hide the keyboard, finish the Activity. The methods are
+ * deliberately coarse — a JNI call per frame would wreck the frame budget, so each one returns
+ * something the Rust side caches until the next configuration change.
+ *
+ * Lifecycle events are forwarded to `nativeOnLifecycle(phase)` on the Rust side, where they
+ * become `AppLifecyclePhase` values. The mapping is in `gpui-android/src/lifecycle.rs`.
+ */
+class SonoraBridge(
+    private val context: Context,
+    private val surfaceView: SurfaceView,
+    private val textInput: EditText,
+) : SurfaceHolder.Callback,
+    OnApplyWindowInsetsListener,
+    View.OnLayoutChangeListener {
+
+    /** Last insets seen, in physical pixels. Read by Rust through `nativeInsets()`. */
+    @Volatile
+    private var systemLeft = 0f
+    @Volatile
+    private var systemTop = 0f
+    @Volatile
+    private var systemRight = 0f
+    @Volatile
+    private var systemBottom = 0f
+    @Volatile
+    private var imeBottom = 0f
+
+    // Foreground tasks coalesce into one posted drain; frames coalesce into one
+    // Choreographer callback. Both run on the UI thread, where GPUI's App lives.
+    private val handler = Handler(Looper.getMainLooper())
+    private val choreographer = Choreographer.getInstance()
+    private val drainPosted = AtomicBoolean(false)
+    private val framePosted = AtomicBoolean(false)
+    private var updatingText = false
+    private val drainRunnable = Runnable {
+        drainPosted.set(false)
+        nativeDrainMainThread()
+    }
+    private val frameCallback = Choreographer.FrameCallback {
+        framePosted.set(false)
+        nativeFrame()
+    }
+
+    fun postDrain() {
+        if (drainPosted.compareAndSet(false, true)) {
+            handler.post(drainRunnable)
+        }
+    }
+
+    fun postFrame() {
+        if (framePosted.compareAndSet(false, true)) {
+            choreographer.postFrameCallback(frameCallback)
+        }
+    }
+
+    fun attach() {
+        surfaceView.holder.addCallback(this)
+        ViewCompat.setOnApplyWindowInsetsListener(surfaceView, this)
+        surfaceView.addOnLayoutChangeListener(this)
+        // Edge-to-edge: content draws under the system bars, which is what the insets are for.
+        // Without this, Android letterboxes us above the status bar and the insets read zero.
+        surfaceView.systemUiVisibility = 0
+        surfaceView.setOnTouchListener { _, event -> dispatchTouch(event) }
+        textInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingText) return
+                // Let the editor finish updating its selection before reading it.
+                textInput.post {
+                    val value = textInput.text.toString()
+                    val start = textInput.selectionStart.coerceIn(0, value.length)
+                    val end = textInput.selectionEnd.coerceIn(0, value.length)
+                    Log.i("SonoraIME", "text changed len=${value.length} sel=$start..$end")
+                    nativeTextChanged(value, start, end)
+                }
+            }
+        })
+        textInput.setOnEditorActionListener { _, actionId, event ->
+            when {
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                    actionId == EditorInfo.IME_ACTION_DONE ||
+                    (event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                        event.action == android.view.KeyEvent.ACTION_DOWN) -> {
+                    nativeKey(1)
+                    true
+                }
+                else -> false
+            }
+        }
+        textInput.setOnKeyListener { _, keyCode, event ->
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                Log.i("SonoraIME", "key $keyCode len=${textInput.text.length}")
+            }
+            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                keyCode == android.view.KeyEvent.KEYCODE_DEL &&
+                textInput.text.isEmpty()
+            ) {
+                nativeKey(0)
+                true
+            } else {
+                false
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            surfaceView.windowInsetsController?.let { controller ->
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_DEFAULT
+            }
+        }
+    }
+
+    private fun dispatchTouch(event: MotionEvent): Boolean {
+        Log.i("SonoraIME", "touch action=${event.actionMasked} x=${event.x} y=${event.y}")
+        val index = event.actionIndex
+        val phase = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
+            MotionEvent.ACTION_MOVE -> 1
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 2
+            MotionEvent.ACTION_CANCEL -> 3
+            else -> return true
+        }
+        nativeTouch(
+            event.getPointerId(index).toLong(),
+            phase,
+            event.getX(index),
+            event.getY(index),
+            event.getPressure(index),
+        )
+        return true
+    }
+
+    // ---- SurfaceHolder.Callback -------------------------------------------
+    // These three are the contract that gpui-android/src/surface.rs documents.
+    // Rotation calls destroy -> create in that order, and drawing must stop in between.
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        nativeSurfaceCreated(holder.surface)
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // Density is read here, not cached from onCreate: it changes with display size
+        // settings and with some foldable states.
+        val density = context.resources.displayMetrics.density
+        nativeSurfaceChanged(holder.surface, width, height, density)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        nativeSurfaceDestroyed()
+    }
+
+    // ---- insets -----------------------------------------------------------
+    // API 30+ reports IME insets separately, which is the only correct way to know how much
+    // of the window the keyboard covers. Below 30 there is no IME inset at all.
+
+    override fun onApplyWindowInsets(v: View, insets: WindowInsetsCompat): WindowInsetsCompat {
+        val bars = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+
+        systemLeft = bars.left.toFloat()
+        systemTop = bars.top.toFloat()
+        systemRight = bars.right.toFloat()
+        systemBottom = bars.bottom.toFloat()
+        imeBottom = ime.bottom.toFloat()
+
+        nativeInsets(systemLeft, systemTop, systemRight, systemBottom, imeBottom)
+        return insets
+    }
+
+    // ---- geometry ---------------------------------------------------------
+
+    override fun onLayoutChange(
+        v: View, left: Int, top: Int, right: Int, bottom: Int,
+        oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+    ) {
+        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+            surfaceChanged(surfaceView.holder, 0, right - left, bottom - top)
+        }
+    }
+
+    // ---- queried by Rust --------------------------------------------------
+
+    fun context(): Context = context
+    fun filesDir(): String = context.filesDir.absolutePath
+    fun cacheDir(): String = context.cacheDir.absolutePath
+
+    fun mediaDescribe(
+        title: String?,
+        artist: String?,
+        album: String?,
+        durationMs: Long,
+        cover: String?,
+    ) {
+        SonoraMedia.describe(title, artist, album, durationMs, cover)
+    }
+
+    fun mediaPlayback(playing: Boolean, stopped: Boolean, positionMs: Long) {
+        SonoraMedia.playback(playing, stopped, positionMs)
+    }
+
+    fun density(): Float = context.resources.displayMetrics.density
+    fun refreshRate(): Float = surfaceView.display?.refreshRate ?: 60f
+    fun isNightMode(): Boolean =
+        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun imeVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(textInput)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    private fun showIme(attempt: Int = 4) {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val shown = imm.showSoftInput(textInput, InputMethodManager.SHOW_FORCED)
+        Log.i(
+            "SonoraIME",
+            "showIme attempt=$attempt shown=$shown focused=${textInput.isFocused} active=${imm.isActive(textInput)} visible=${imeVisible()}",
+        )
+        if (!imeVisible() && attempt > 0) {
+            textInput.postDelayed({ showIme(attempt - 1) }, 100)
+        }
+    }
+
+    /** Seed the hidden editor with GPUI's field state and bring up the IME. */
+    fun beginTextInput(text: String, start: Int, end: Int) {
+        Log.i("SonoraIME", "beginTextInput len=${text.length} sel=$start..$end")
+        val safeStart = start.coerceIn(0, text.length)
+        val safeEnd = end.coerceIn(0, text.length)
+        updatingText = true
+        textInput.setText(text)
+        textInput.setSelection(safeStart, safeEnd)
+        updatingText = false
+        textInput.requestFocus()
+        textInput.post { showIme() }
+    }
+
+    fun showKeyboard() {
+        Log.i("SonoraIME", "showKeyboard focused=${textInput.isFocused}")
+        textInput.post {
+            if (!nativeSeedTextInput()) {
+                updatingText = true
+                textInput.setText("")
+                textInput.setSelection(0)
+                updatingText = false
+                textInput.requestFocus()
+                showIme()
+            }
+        }
+    }
+
+    fun hideKeyboard() {
+        Log.i("SonoraIME", "hideKeyboard")
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(textInput.windowToken, 0)
+        updatingText = true
+        textInput.setText("")
+        textInput.setSelection(0)
+        updatingText = false
+        textInput.clearFocus()
+    }
+
+    fun openUrl(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Log.w("SonoraBridge", "openUrl failed: $e")
+        }
+    }
+
+    fun setClipboard(text: String) {
+        try {
+            val clipboard =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Sonora", text))
+        } catch (e: Exception) {
+            Log.w("SonoraBridge", "setClipboard failed: $e")
+        }
+    }
+
+    fun moveTaskToBack() {
+        (context as? android.app.Activity)?.moveTaskToBack(true)
+    }
+
+    fun finishActivity() {
+        (context as? android.app.Activity)?.finish()
+    }
+
+    // ---- native declarations ---------------------------------------------
+    // Signatures must match the JNI exports in gpui-android/src/lib.rs exactly.
+
+    private external fun nativeSurfaceCreated(surface: Surface)
+    private external fun nativeSurfaceChanged(surface: Surface, width: Int, height: Int, density: Float)
+    private external fun nativeSurfaceDestroyed()
+    private external fun nativeInsets(l: Float, t: Float, r: Float, b: Float, ime: Float)
+    private external fun nativeTouch(id: Long, phase: Int, x: Float, y: Float, force: Float)
+    private external fun nativeSeedTextInput(): Boolean
+    private external fun nativeTextChanged(text: String, start: Int, end: Int)
+    private external fun nativeKey(key: Int)
+    private external fun nativeDrainMainThread()
+    private external fun nativeFrame()
+
+    companion object {
+        init {
+            System.loadLibrary("gpui_android")
+        }
+    }
+}

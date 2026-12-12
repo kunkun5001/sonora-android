@@ -1,0 +1,46 @@
+    /// Headless context creation carrying a display handle, for platforms
+    /// (Android) that need the device and sprite atlas before any surface
+    /// exists, and whose later surfaces are created from this instance.
+    pub fn new_headless_with_display(
+        display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
+    ) -> anyhow::Result<Self> {
+        let instance = Self::instance(Some(display));
+        let device_id_filter = Self::device_id_filter();
+        let (adapter, device, queue, dual_source_blending, color_texture_format) =
+            gpui::block_on(async {
+                let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+                Self::sort_adapters(&mut adapters, device_id_filter, None);
+                for adapter in adapters {
+                    let adapter_info = adapter.get_info();
+                    if Self::headless_target_format(&adapter).is_none() {
+                        continue;
+                    }
+                    match Self::create_device(&adapter).await {
+                        Ok((device, queue, dual_source_blending, color_texture_format)) => {
+                            return Ok((
+                                adapter,
+                                device,
+                                queue,
+                                dual_source_blending,
+                                color_texture_format,
+                            ));
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                "Failed to create a headless device for adapter {:?}: {error:#}",
+                                adapter_info.name
+                            );
+                        }
+                    }
+                }
+                anyhow::bail!("No usable headless GPU adapter found")
+            })?;
+        Ok(Self::from_native_adapter_and_device(
+            instance,
+            adapter,
+            device,
+            queue,
+            dual_source_blending,
+            color_texture_format,
+        ))
+    }

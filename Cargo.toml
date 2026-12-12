@@ -363,6 +363,3 @@ opt-level = 3
 [profile.dev.package.rusty_aac]
 opt-level = 3
 
-[patch."https://github.com/sonorahq/gpui"]
-gpui = { git = "https://git.sad.ovh/sonora-nx/gpui.git", branch = "main" }
-gpui_platform = { git = "https://git.sad.ovh/sonora-nx/gpui.git", branch = "main", default-features = false }

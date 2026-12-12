@@ -1,0 +1,300 @@
+//! JNI bridge to the Kotlin shims in `android/app/src/main/kotlin`.
+//!
+//! Everything the platform layer needs but cannot do from C lives here: the UI-thread wake,
+//! insets, IME, dialogs, clipboard, Activity finishing, and the `DisplayMetrics`.
+//!
+//! The Kotlin side is deliberately thin — see `SonoraBridge.kt`. It exists so that GPUI code
+//! never has to construct a `jclass` lookup at runtime: the Activity registers itself with a
+//! global reference at startup.
+
+use std::ffi::c_void;
+use std::sync::{Mutex, Once, OnceLock};
+
+use jni::objects::{GlobalRef, JObject, JString, JValue};
+use jni::{JNIEnv, JavaVM};
+
+static VM: OnceLock<JavaVM> = OnceLock::new();
+static BRIDGE: Mutex<Option<GlobalRef>> = Mutex::new(None);
+static ANDROID_CONTEXT: Once = Once::new();
+
+/// Stores the `JavaVM` and a global reference to the Kotlin bridge.
+///
+/// Called exactly once from `MainActivity.onCreate`, before GPUI starts. The UI thread is
+/// already attached, so no daemon attach is needed here.
+pub fn init(env: &mut JNIEnv, bridge: &JObject) -> jni::errors::Result<()> {
+    let vm = env.get_java_vm()?;
+    let raw_vm = vm.get_java_vm_pointer() as *mut c_void;
+    let context = env
+        .call_method(bridge, "context", "()Landroid/content/Context;", &[])?
+        .l()?;
+    let context = env.new_global_ref(context)?;
+    // ndk-context asserts that it is initialized exactly once. A quick close-and-reopen can
+    // create a second Activity while this process is still alive, so reuse the first context
+    // (its global ref is leaked and stays valid) instead of aborting the process on the assert.
+    ANDROID_CONTEXT.call_once(|| {
+        let raw_context = context.as_obj().as_raw() as *mut c_void;
+        // SAFETY: the VM pointer is valid for the process, and the context global ref is leaked
+        // because ndk-context stores a bare pointer for the app's lifetime.
+        unsafe {
+            ndk_context::initialize_android_context(raw_vm, raw_context);
+        }
+        std::mem::forget(context);
+    });
+    let _ = VM.set(vm);
+    let bridge = env.new_global_ref(bridge)?;
+    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(bridge);
+    Ok(())
+}
+
+/// Coalesced wake: Kotlin posts one main-thread drain no matter how many tasks arrived.
+pub fn post_drain() {
+    call_bridge("postDrain");
+}
+
+/// Coalesced `Choreographer` frame post.
+pub fn post_frame() {
+    call_bridge("postFrame");
+}
+
+/// The app's private files directory, for the state database and configuration.
+pub fn files_dir() -> Option<String> {
+    bridge_string("filesDir")
+}
+
+/// The app's private cache directory, for artwork and other disposable data.
+pub fn cache_dir() -> Option<String> {
+    bridge_string("cacheDir")
+}
+
+fn bridge_string(method: &str) -> Option<String> {
+    let vm = VM.get()?;
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let bridge = bridge.as_ref()?;
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => vm.attach_current_thread_as_daemon().ok()?,
+    };
+    let value = match env.call_method(bridge.as_obj(), method, "()Ljava/lang/String;", &[]) {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!("SonoraBridge.{method} failed: {error}");
+            return None;
+        }
+    };
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+        return None;
+    }
+    let object = value.l().ok()?;
+    let text = JString::from(object);
+    env.get_string(&text).ok().map(String::from)
+}
+
+/// Seed the hidden Android editor and focus it so the IME can edit the focused field.
+pub fn show_text_input(text: &str, start: usize, end: usize) {
+    let Some(vm) = VM.get() else {
+        return;
+    };
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(bridge) = bridge.as_ref() else {
+        return;
+    };
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => match vm.attach_current_thread_as_daemon() {
+            Ok(env) => env,
+            Err(_) => return,
+        },
+    };
+    let text = match env.new_string(text) {
+        Ok(text) => text,
+        Err(error) => {
+            log::warn!("cannot create the IME text argument: {error}");
+            return;
+        }
+    };
+    let args = [
+        JValue::Object(&text),
+        JValue::Int(start as i32),
+        JValue::Int(end as i32),
+    ];
+    if let Err(error) = env.call_method(
+        bridge.as_obj(),
+        "beginTextInput",
+        "(Ljava/lang/String;II)V",
+        &args,
+    ) {
+        log::warn!("SonoraBridge.beginTextInput failed: {error}");
+    }
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
+/// Show or hide the soft keyboard.
+pub fn set_ime_visible(visible: bool) {
+    call_bridge(if visible {
+        "showKeyboard"
+    } else {
+        "hideKeyboard"
+    });
+}
+
+/// Publish the track on show to the Android media notification and session.
+pub fn media_describe(
+    title: Option<&str>,
+    artist: Option<&str>,
+    album: Option<&str>,
+    duration_ms: u64,
+    cover: Option<&str>,
+) {
+    with_bridge(|env, bridge| {
+        let mut strings = Vec::with_capacity(4);
+        for value in [title, artist, album, cover] {
+            let string = match value {
+                Some(value) => match env.new_string(value) {
+                    Ok(string) => JObject::from(string),
+                    Err(error) => {
+                        log::warn!("cannot create a media metadata string: {error}");
+                        JObject::null()
+                    }
+                },
+                None => JObject::null(),
+            };
+            strings.push(string);
+        }
+        let args = [
+            JValue::Object(&strings[0]),
+            JValue::Object(&strings[1]),
+            JValue::Object(&strings[2]),
+            JValue::Long(duration_ms as i64),
+            JValue::Object(&strings[3]),
+        ];
+        if let Err(error) = env.call_method(
+            bridge.as_obj(),
+            "mediaDescribe",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",
+            &args,
+        ) {
+            log::warn!("SonoraBridge.mediaDescribe failed: {error}");
+        }
+        clear_exception(env);
+    });
+}
+
+/// Publish the transport state and position to the Android media session.
+pub fn media_playback(playing: bool, stopped: bool, position_ms: u64) {
+    with_bridge(|env, bridge| {
+        let args = [
+            JValue::Bool(u8::from(playing)),
+            JValue::Bool(u8::from(stopped)),
+            JValue::Long(position_ms as i64),
+        ];
+        if let Err(error) = env.call_method(
+            bridge.as_obj(),
+            "mediaPlayback",
+            "(ZZJ)V",
+            &args,
+        ) {
+            log::warn!("SonoraBridge.mediaPlayback failed: {error}");
+        }
+        clear_exception(env);
+    });
+}
+
+fn with_bridge(mut f: impl FnMut(&mut JNIEnv, &GlobalRef)) {
+    let Some(vm) = VM.get() else {
+        return;
+    };
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(bridge) = bridge.as_ref() else {
+        return;
+    };
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => match vm.attach_current_thread_as_daemon() {
+            Ok(env) => env,
+            Err(_) => return,
+        },
+    };
+    f(&mut env, bridge);
+}
+
+fn clear_exception(env: &mut JNIEnv) {
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
+fn bridge_string_arg(method: &str, value: &str) {
+    with_bridge(|env, bridge| {
+        let Ok(text) = env.new_string(value) else {
+            log::warn!("cannot create a string argument for SonoraBridge.{method}");
+            return;
+        };
+        let args = [JValue::Object(&text)];
+        if let Err(error) =
+            env.call_method(bridge.as_obj(), method, "(Ljava/lang/String;)V", &args)
+        {
+            log::warn!("SonoraBridge.{method} failed: {error}");
+        }
+        clear_exception(env);
+    });
+}
+
+/// Open a URL in the system browser (ACTION_VIEW intent).
+pub fn open_url(url: &str) {
+    bridge_string_arg("openUrl", url);
+}
+
+/// Put text on the system clipboard.
+pub fn set_clipboard(text: &str) {
+    bridge_string_arg("setClipboard", text);
+}
+
+/// Send the app to the background.
+pub fn move_task_to_back() {
+    call_bridge("moveTaskToBack");
+}
+
+/// Finish the Activity cleanly.
+pub fn finish_activity() {
+    call_bridge("finishActivity");
+}
+
+fn call_bridge(method: &str) {
+    let Some(vm) = VM.get() else {
+        return;
+    };
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(bridge) = bridge.as_ref() else {
+        return;
+    };
+
+    if let Ok(mut env) = vm.get_env() {
+        call_method(&mut env, bridge, method);
+    } else if let Ok(mut env) = vm.attach_current_thread_as_daemon() {
+        call_method(&mut env, bridge, method);
+    } else {
+        log::warn!("could not attach to the JavaVM to call SonoraBridge.{method}");
+    }
+}
+
+fn call_method(env: &mut JNIEnv, bridge: &GlobalRef, method: &str) {
+    match env.call_method(bridge.as_obj(), method, "()V", &[]) {
+        Ok(_) => {}
+        Err(error) => log::warn!("SonoraBridge.{method} failed: {error}"),
+    }
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
+/// Detach the platform from Kotlin. Called on shutdown.
+pub fn shutdown() {
+    *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
