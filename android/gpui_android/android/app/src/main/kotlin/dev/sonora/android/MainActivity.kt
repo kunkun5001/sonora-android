@@ -105,6 +105,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Back in the app: the sign-in wait (if any) is over.
+        SignInService.stop(this)
         nativeOnLifecycle(NativePhase.ACTIVE.ordinal)
     }
 

@@ -294,6 +294,9 @@ class SonoraBridge(
 
     fun openUrl(url: String) {
         try {
+            // Sign-in redirects land on a localhost listener in this process;
+            // keep it unfrozen while the browser is foreground.
+            SignInService.start(context)
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)

@@ -51,5 +51,10 @@
             android:name=".MediaPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Keeps the process unfrozen while a browser sign-in redirect is pending. -->
+        <service
+            android:name=".SignInService"
+            android:exported="false" />
     </application>
 </manifest>
