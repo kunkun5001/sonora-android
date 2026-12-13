@@ -206,6 +206,7 @@ impl Worker {
     async fn run(mut self, mut inputs: UnboundedReceiver<Input>) {
         loop {
             let put_at = self.put_at();
+            let refresh_at = self.refresh_at();
             tokio::select! {
                 input = inputs.recv() => {
                     let Some(input) = input else { break };
@@ -256,7 +257,7 @@ impl Worker {
                 }
                 () = wait_until(self.registration_retry) => self.refresh_roster().await,
                 () = wait_until(put_at) => self.flush().await,
-                () = wait_until(self.refresh_at()) => {
+                () = wait_until(refresh_at) => {
                     self.want_put(PutStateReason::PlayerStateChanged);
                 }
                 () = wait_until(self.ack_at) => {
