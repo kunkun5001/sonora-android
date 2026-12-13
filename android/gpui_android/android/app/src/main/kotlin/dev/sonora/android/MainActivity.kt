@@ -118,6 +118,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Keep the process unfrozen while backgrounded: Spotify Connect commands arrive
+        // over the Dealer socket, and a frozen process never answers them, which made
+        // transfers to this device fail intermittently. Stopped again in onResume.
+        SignInService.start(this)
         nativeOnLifecycle(NativePhase.BACKGROUND.ordinal)
         super.onStop()
     }

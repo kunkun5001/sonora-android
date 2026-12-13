@@ -1932,6 +1932,46 @@ async fn person(client: &dyn MusicApi, id: String) -> Option<(String, Arc<Contri
     }
 }
 
+/// The collection a handover came from, with the origin the queue keeps for it.
+async fn load_collection(
+    client: Arc<dyn MusicApi>,
+    features: Features,
+    context: Option<Collection>,
+) -> Result<(Vec<Track>, Option<Origin>)> {
+    Ok(match &context {
+        Some(Collection::Album(id)) => {
+            let origin = Origin::album(ItemId::provider(id.as_str()));
+            (client.album_tracks(id).await?, Some(origin))
+        }
+        Some(Collection::Playlist(id)) => (
+            client.playlist_tracks(id).await?,
+            Some(Origin::playlist(ItemId::provider(id.as_str()))),
+        ),
+        Some(Collection::Saved) => (client.saved_tracks().await?, Some(Origin::saved())),
+        // a radio that was refused elsewhere plays here: its seed, then what the station brings
+        Some(Collection::Radio(id)) => {
+            let mut tracks = match features.get::<dyn Radio>() {
+                Some(radio) => radio
+                    .track_radio(id, None)
+                    .await
+                    .map(|(tracks, _)| tracks)
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            tracks.retain(|track| track.playable && track.provider_id() != Some(id.as_str()));
+            tracks.insert(0, client.track(id).await?);
+            (tracks, Some(Origin::radio(&TrackId::Provider(id.clone()))))
+        }
+        Some(Collection::CollectionRadio(seed, id)) => {
+            let origin = Origin::collection_radio(*seed, ItemId::provider(id.as_str()));
+            // the other device's playback carries on here as it was, so it is taken as chosen
+            let (tracks, _) = origin.load(&*client, &features, false).await?;
+            (tracks, Some(origin))
+        }
+        None => (Vec::new(), None),
+    })
+}
+
 /// Reads in what a start names: the collection if it has one the track is in, otherwise the
 /// track and the tracks that follow it. `features` are the provider's, which pick where a
 /// collection's radio comes from. A handover reads only its current song beyond what is known,
@@ -1947,41 +1987,30 @@ async fn load(
         preserve_queue,
         restart,
     } = start;
-    let (tracks, origin) = if restart {
-        match &start.context {
-            Some(Collection::Album(id)) => {
-                let origin = Origin::album(ItemId::provider(id.as_str()));
-                (client.album_tracks(id).await?, Some(origin))
-            }
-            Some(Collection::Playlist(id)) => (
-                client.playlist_tracks(id).await?,
-                Some(Origin::playlist(ItemId::provider(id.as_str()))),
-            ),
-            Some(Collection::Saved) => (client.saved_tracks().await?, Some(Origin::saved())),
-            // a radio that was refused elsewhere plays here: its seed, then what the station brings
-            Some(Collection::Radio(id)) => {
-                let mut tracks = match features.get::<dyn Radio>() {
-                    Some(radio) => radio
-                        .track_radio(id, None)
-                        .await
-                        .map(|(tracks, _)| tracks)
-                        .unwrap_or_default(),
-                    None => Vec::new(),
-                };
-                tracks.retain(|track| track.playable && track.provider_id() != Some(id));
-                tracks.insert(0, client.track(id).await?);
-                (tracks, Some(Origin::radio(&TrackId::Provider(id.clone()))))
-            }
-            Some(Collection::CollectionRadio(seed, id)) => {
-                let origin = Origin::collection_radio(*seed, ItemId::provider(id.as_str()));
-                // the other device's playback carries on here as it was, so it is taken as chosen
-                let (tracks, _) = origin.load(&*client, &features, false).await?;
-                (tracks, Some(origin))
-            }
-            None => (Vec::new(), None),
-        }
-    } else {
-        (Vec::new(), None)
+    // The collection the handover came from and the songs it names are read at the same
+    // time: waiting for a whole playlist before even asking for the current song was most
+    // of the delay before a transferred song started here.
+    let collection = restart.then(|| {
+        let client = client.clone();
+        let features = features.clone();
+        let context = start.context.clone();
+        tokio::spawn(async move { load_collection(client, features, context).await })
+    });
+    let ids: Vec<_> = start
+        .previous
+        .iter()
+        .chain(&start.track)
+        .chain(&start.upcoming)
+        .map(|track| track.id.clone())
+        .collect();
+    let read = match restart {
+        true => start.track.iter().map(|track| track.id.clone()).collect(),
+        false => ids.clone(),
+    };
+    resolve_queue(&*client, &mut known, read).await;
+    let (tracks, origin) = match collection {
+        Some(collection) => collection.await??,
+        None => (Vec::new(), None),
     };
 
     known.extend(
@@ -2007,18 +2036,6 @@ async fn load(
             (start.track.is_none() || matches.next().is_none()).then_some(index)
         });
     let resolved = if preserve_queue || index.is_none() {
-        let ids: Vec<_> = start
-            .previous
-            .iter()
-            .chain(&start.track)
-            .chain(&start.upcoming)
-            .map(|track| track.id.clone())
-            .collect();
-        let read = match restart {
-            true => start.track.iter().map(|track| track.id.clone()).collect(),
-            false => ids.clone(),
-        };
-        resolve_queue(&*client, &mut known, read).await;
         ids.iter().map(|id| known.get(id).cloned()).collect()
     } else {
         Vec::new()

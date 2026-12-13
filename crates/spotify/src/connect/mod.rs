@@ -65,7 +65,7 @@ const CARRIED: usize = 80;
 const PREVIOUS: usize = 10;
 
 // Give playback time to apply a remote command before publishing its resulting state.
-const ACK_DELAY: Duration = Duration::from_millis(600);
+const ACK_DELAY: Duration = Duration::from_millis(200);
 /// How long an acknowledgement waits for the snapshot it reports, in ACK_DELAYs.
 const ACK_WAITS: u8 = 50;
 const RENAME_DELAY: Duration = Duration::from_millis(800);
@@ -80,6 +80,11 @@ const TRANSFER_STATE_AGE: Duration = Duration::from_secs(2);
 const BACKOFF_FIRST: Duration = Duration::from_secs(2);
 const BACKOFF_LAST: Duration = Duration::from_secs(60);
 const TRANSIENT_PUT_RETRIES: u8 = 3;
+/// How often a playing device republishes its position, so a transfer built from the last
+/// published state starts near where the song actually is instead of extrapolating for minutes.
+const STATE_REFRESH: Duration = Duration::from_secs(30);
+/// Attempts for one transfer request before the failure is surfaced.
+const TRANSFER_ATTEMPTS: u8 = 3;
 
 /// Starts the worker, idle until device discovery is enabled.
 pub fn open(session: Session) -> Connect {
@@ -251,6 +256,9 @@ impl Worker {
                 }
                 () = wait_until(self.registration_retry) => self.refresh_roster().await,
                 () = wait_until(put_at) => self.flush().await,
+                () = wait_until(self.refresh_at()) => {
+                    self.want_put(PutStateReason::PlayerStateChanged);
+                }
                 () = wait_until(self.ack_at) => {
                     // The acknowledgement echoes the command in a state
                     // update. A receiver still loading the handed-over queue
@@ -301,10 +309,13 @@ impl Worker {
     /// Moves playback between Sonora and another Connect device.
     async fn transfer(&mut self, to: String) {
         if self.playback.device == to {
+            // The roster may be stale; refresh it instead of silently doing nothing.
+            self.refresh_roster().await;
             return;
         }
         let mine = self.session.device_id().to_owned();
         if self.mode != Mode::Publish && (to == mine || self.playback.device.is_empty()) {
+            self.out.send(Event::TransferFailed(to)).ok();
             return;
         }
         let active_here = self.active_since.is_some();
@@ -337,6 +348,7 @@ impl Worker {
                 log::warn!(
                     "connect: cannot move playback without confirmation of the current state"
                 );
+                self.out.send(Event::TransferFailed(to)).ok();
                 return;
             }
         }
@@ -354,10 +366,25 @@ impl Worker {
         let session = self.session.clone();
         let out = self.out.clone();
         tokio::spawn(async move {
-            if let Err(error) = move_playback(&session, &from, &to).await {
-                log::warn!("connect: cannot move playback: {error}");
-                if !inbound {
-                    out.send(Event::TransferFailed(to)).ok();
+            // A target that is briefly unreachable (Dealer reconnecting, the app frozen in
+            // the background) often takes the transfer on a second attempt; only surface
+            // the failure once every attempt has failed.
+            let mut attempt = 0;
+            loop {
+                attempt += 1;
+                match move_playback(&session, &from, &to).await {
+                    Ok(()) => break,
+                    Err(error) if attempt < TRANSFER_ATTEMPTS => {
+                        log::warn!(
+                            "connect: cannot move playback (attempt {attempt}), retrying: {error}"
+                        );
+                        tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
+                    }
+                    Err(error) => {
+                        log::warn!("connect: cannot move playback: {error}");
+                        out.send(Event::TransferFailed(to)).ok();
+                        break;
+                    }
                 }
             }
         });
@@ -672,6 +699,18 @@ impl Worker {
             .last_put
             .map_or_else(Instant::now, |sent| sent + PUT_GAP);
         Some(self.backoff.map_or(at, |(limit, _)| at.max(limit)))
+    }
+
+    /// When the playing position is next republished, if this device has playback and no
+    /// update is already on its way.
+    fn refresh_at(&self) -> Option<Instant> {
+        let playing = self.mode == Mode::Publish
+            && self.dealer_ready()
+            && self.active_since.is_some()
+            && self.pending.is_none()
+            && self.backoff.is_none()
+            && self.now.as_ref().is_some_and(|now| now.playing);
+        playing.then(|| self.last_put.map_or_else(Instant::now, |sent| sent + STATE_REFRESH))
     }
 
     async fn flush(&mut self) {
@@ -2073,11 +2112,18 @@ fn started_by_transfer(state: TransferState, now: i64, remote: Option<&Snapshot>
     snapshot.position = playback.position_at_timestamp_ms.map_or_else(
         || snapshot.live_position(),
         |position| {
+            // The sender only republishes on changes, so its timestamp can be minutes
+            // old; extrapolate the whole gap (bounded by the track length below) rather
+            // than resuming where the song was a minute ago.
             let elapsed = playback
                 .timestamp_ms
                 .filter(|_| playing)
-                .map_or(0, |stamp| now.saturating_sub(stamp).clamp(0, 60_000));
-            Duration::from_millis(position.max(0) as u64 + elapsed as u64)
+                .map_or(0, |stamp| now.saturating_sub(stamp).clamp(0, 6 * 60 * 60 * 1000));
+            let at = Duration::from_millis(position.max(0) as u64 + elapsed as u64);
+            match snapshot.duration.is_zero() {
+                true => at,
+                false => at.min(snapshot.duration),
+            }
         },
     );
     snapshot.playing = playing;

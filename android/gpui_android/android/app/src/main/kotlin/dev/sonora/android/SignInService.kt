@@ -32,7 +32,7 @@ class SignInService : Service() {
         }
         val notification = Notification.Builder(this, CHANNEL)
             .setContentTitle("Sonora")
-            .setContentText("Waiting for sign-in to finish in the browser")
+            .setContentText("Ready for Spotify Connect")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
@@ -45,11 +45,17 @@ class SignInService : Service() {
         private const val NOTIFICATION_ID = 8989
 
         fun start(context: Context) {
-            val intent = Intent(context, SignInService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            // Starting a foreground service from the background is restricted on newer
+            // Android; if it is refused the app simply behaves as before.
+            try {
+                val intent = Intent(context, SignInService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("Sonora", "keep-alive service refused: $error")
             }
         }
 
