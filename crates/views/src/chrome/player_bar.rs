@@ -1010,6 +1010,13 @@ impl PlayerBar {
             // seek bar stay centred. `classic` works out how wide the middle is.
             _ => {
                 let (middle, _) = Self::classic(row, window, Self::tool_count(window, cx), cx);
+                // Both sides get the same explicit width. Letting them flex from their
+                // contents' widths made the wider side (the volume and tools) push the
+                // middle off centre on a wide window, so the transport no longer stood
+                // over the seek bar's centre.
+                let side = ((row - middle) / 2. - window.rem_size() * COLUMN_GAP)
+                    .min(px(SIDE_MAX))
+                    .max(Pixels::ZERO);
                 let column = div().flex().flex_col().items_center().flex_none().w(middle);
                 let column = match slim {
                     // In the island the transport stands in the middle of the room over the
@@ -1023,19 +1030,29 @@ impl PlayerBar {
                             slim,
                         ))
                         .child(Self::slim_line(seek, cx)),
-                    None => column.gap_1().child(transport).child(seek),
+                    None => column
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .w_full()
+                                .items_center()
+                                .justify_center()
+                                .child(transport),
+                        )
+                        .child(div().w_full().child(seek)),
                 };
                 base.items_center()
                     .justify_center()
                     .gap_4()
-                    .child(now_playing.max_w(px(SIDE_MAX)))
+                    .child(now_playing.flex_none().w(side))
                     .child(column)
                     .child(
                         div()
                             .flex()
-                            .flex_1()
+                            .flex_none()
+                            .w(side)
                             .min_w_0()
-                            .max_w(px(SIDE_MAX))
                             .items_center()
                             .justify_end()
                             .gap_2()
