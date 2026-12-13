@@ -1,8 +1,12 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, MouseUpEvent, Pixels, ScrollEvent, SharedString, Window, deferred, div, px,
-    relative,
+    Bounds, Context, Entity, MouseDownEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString,
+    Task, Window, deferred, div, px, relative,
 };
 use i18n::t;
 use state::Playback;
@@ -20,6 +24,9 @@ pub(crate) const VOLUME_BUBBLE_LIFT: Pixels = px(18.);
 const ZONE: f32 = 14.;
 /// The space between the button and the panel over it.
 const GAP: f32 = 2.;
+/// How long a tap-pinned slider stays up without being touched. Touch has no
+/// pointer leaving to close it, so idle time is what puts it away.
+const PIN_IDLE: Duration = Duration::from_secs(4);
 
 /// What a view keeps for a volume button whose slider rises over it while the pointer is on
 /// the button, the slider or the space between them.
@@ -32,6 +39,14 @@ pub(crate) struct RisingVolume {
     /// Whether a tap pinned the slider up. Touch has no hover to raise it, so on
     /// Android tapping the speaker button toggles this instead of muting.
     pinned: bool,
+    /// Counts pin showings, so an idle timer armed for an earlier showing
+    /// cannot put away a later one.
+    pin_turn: u64,
+    /// The idle wait that puts a pinned slider away, dropped to cancel it.
+    pin_timer: Option<Task<()>>,
+    /// Where the risen panel stood last frame, so a press outside the button
+    /// can tell the panel from everywhere else.
+    panel_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     slider: ScrubberState,
 }
 
@@ -43,6 +58,9 @@ impl RisingVolume {
             over_panel: false,
             held: false,
             pinned: false,
+            pin_turn: 0,
+            pin_timer: None,
+            panel_at: Rc::new(Cell::new(None)),
             slider: ScrubberState::new(id),
         }
     }
@@ -62,7 +80,60 @@ impl RisingVolume {
         self.over_button = false;
         self.over_zone = false;
         self.over_panel = false;
+        self.dismiss_pinned();
+    }
+
+    /// Puts a tap-pinned slider away. Touch leaves hover standing wherever the
+    /// finger last was, so the hover flags go too: left behind, they hold the
+    /// slider up after the pin is gone, which is why it only sometimes closed.
+    fn dismiss_pinned(&mut self) {
         self.pinned = false;
+        self.over_button = false;
+        self.over_zone = false;
+        self.over_panel = false;
+        self.pin_turn += 1;
+        self.pin_timer = None;
+    }
+
+    /// Toggles the tap pin, arming the idle wait when it goes up.
+    #[cfg(target_os = "android")]
+    fn toggle_pinned<V: VolumeHost>(&mut self, cx: &mut Context<V>) {
+        match self.pinned {
+            true => self.dismiss_pinned(),
+            false => {
+                self.pinned = true;
+                self.arm_pin_timer(cx);
+            }
+        }
+    }
+
+    /// Restarts the idle wait, for a touch on the pinned slider itself.
+    fn touch_pinned<V: VolumeHost>(&mut self, cx: &mut Context<V>) {
+        if self.pinned {
+            self.arm_pin_timer(cx);
+        }
+    }
+
+    /// Waits `PIN_IDLE`, then puts the pinned slider away unless a drag is
+    /// still holding it, in which case it waits again.
+    fn arm_pin_timer<V: VolumeHost>(&mut self, cx: &mut Context<V>) {
+        self.pin_turn += 1;
+        let turn = self.pin_turn;
+        self.pin_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PIN_IDLE).await;
+            this.update(cx, |this, cx| {
+                let volume = this.volume();
+                if !volume.pinned || volume.pin_turn != turn {
+                    return;
+                }
+                match volume.held {
+                    true => volume.arm_pin_timer(cx),
+                    false => volume.dismiss_pinned(),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 }
 
@@ -163,6 +234,24 @@ pub(crate) fn rising_volume<V: VolumeHost>(
         .flex()
         .flex_none()
         .on_scroll(cx.listener(turn_volume))
+        // A pinned slider has no pointer leaving to close it, so a press
+        // anywhere but the panel puts it away. The panel stands outside this
+        // element's bounds, hence the measured bounds check.
+        .when(volume.pinned, |this| {
+            let panel_at = volume.panel_at.clone();
+            this.on_mouse_down_out(cx.listener(
+                move |this: &mut V, event: &MouseDownEvent, _, cx| {
+                    let on_panel = panel_at
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position));
+                    match on_panel {
+                        true => this.volume().touch_pinned(cx),
+                        false => this.volume().dismiss_pinned(),
+                    }
+                    cx.notify();
+                },
+            ))
+        })
         .child(
             div()
                 .id("volume-hover")
@@ -229,6 +318,10 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     .pb(theme.metrics.control_small + px(GAP) * 2.)
                     .flex()
                     .justify_center()
+                    .on_children_prepainted({
+                        let panel_at = volume.panel_at.clone();
+                        move |bounds, _, _| panel_at.set(bounds.first().copied())
+                    })
                     .on_scroll(cx.listener(turn_volume))
                     .on_hover(cx.listener(|this: &mut V, hovering: &bool, _, cx| {
                         this.volume().over_zone = *hovering;
@@ -265,8 +358,7 @@ fn mute_button<V: VolumeHost>(level: f32, cx: &mut Context<V>) -> Button {
             // Sliding to zero still silences. Desktop keeps click-to-mute.
             #[cfg(target_os = "android")]
             {
-                let volume = this.volume();
-                volume.pinned = !volume.pinned;
+                this.volume().toggle_pinned(cx);
                 cx.notify();
             }
             #[cfg(not(target_os = "android"))]
@@ -292,12 +384,14 @@ fn volume_scrubber<V: VolumeHost>(
         .on_move(cx.listener(|this: &mut V, fraction: &f32, _, cx| {
             let level = *fraction;
             this.volume().held = true;
+            this.volume().touch_pinned(cx);
             this.playback()
                 .update(cx, |playback, cx| playback.slide_volume(level, cx));
             cx.notify();
         }))
         .on_release(cx.listener(|this: &mut V, _: &MouseUpEvent, _, cx| {
             this.volume().held = false;
+            this.volume().touch_pinned(cx);
             this.playback()
                 .update(cx, |playback, cx| playback.end_volume_slide(cx));
             cx.notify();
