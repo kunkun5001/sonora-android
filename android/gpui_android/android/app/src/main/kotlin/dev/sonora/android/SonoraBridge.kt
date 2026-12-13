@@ -13,6 +13,7 @@ import android.text.TextWatcher
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -74,6 +75,40 @@ class SonoraBridge(
      * synthesize the missing cancel and keep the stream well-formed.
      */
     private val activePointers = mutableMapOf<Int, Pair<Float, Float>>()
+
+    /**
+     * A held touch means a right click, as on the desktop: after [LONG_PRESS_MS] without
+     * moving past the slop, the touch is cancelled (so its release cannot also tap) and a
+     * right press is dispatched where the finger is. [longPressed] pointers stay swallowed
+     * until they lift.
+     */
+    private var longPressTimer: Runnable? = null
+    private var longPressOrigin: Pair<Float, Float>? = null
+    private val longPressed = mutableSetOf<Int>()
+
+    private fun armLongPress(id: Int, x: Float, y: Float) {
+        disarmLongPress()
+        longPressOrigin = x to y
+        val timer = Runnable {
+            longPressTimer = null
+            val pos = activePointers[id] ?: return@Runnable
+            if (activePointers.size != 1) return@Runnable
+            longPressed.add(id)
+            activePointers.remove(id)
+            nativeTouch(id.toLong(), 3, pos.first, pos.second, 0f)
+            surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            Log.i("SonoraIME", "long press id=$id x=${pos.first} y=${pos.second}")
+            nativeRightClick(pos.first, pos.second)
+        }
+        longPressTimer = timer
+        handler.postDelayed(timer, LONG_PRESS_MS)
+    }
+
+    private fun disarmLongPress() {
+        longPressTimer?.let { handler.removeCallbacks(it) }
+        longPressTimer = null
+        longPressOrigin = null
+    }
     private val drainRunnable = Runnable {
         drainPosted.set(false)
         nativeDrainMainThread()
@@ -157,6 +192,7 @@ class SonoraBridge(
 
     /** End every tracked pointer as cancelled; see [activePointers]. */
     private fun cancelActivePointers(reason: String) {
+        disarmLongPress()
         if (activePointers.isEmpty()) return
         Log.i("SonoraIME", "touch cancel-all ($reason): ${activePointers.keys}")
         for ((id, pos) in activePointers) {
@@ -184,8 +220,10 @@ class SonoraBridge(
                     id.toLong(), 0, event.getX(index), event.getY(index),
                     event.getPressure(index),
                 )
+                armLongPress(id, event.getX(index), event.getY(index))
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                disarmLongPress()
                 val id = event.getPointerId(index)
                 activePointers[id] = event.getX(index) to event.getY(index)
                 nativeTouch(
@@ -197,6 +235,13 @@ class SonoraBridge(
                 // Every pointer, not just actionIndex (which is 0 for MOVE).
                 // No per-move logging: a laser pointer emits moves at panel
                 // refresh rate and Log.i here is pure jank.
+                longPressOrigin?.let { origin ->
+                    val dx = event.getX(0) - origin.first
+                    val dy = event.getY(0) - origin.second
+                    if (dx * dx + dy * dy > LONG_PRESS_SLOP_PX * LONG_PRESS_SLOP_PX) {
+                        disarmLongPress()
+                    }
+                }
                 for (i in 0 until event.pointerCount) {
                     val id = event.getPointerId(i)
                     if (id !in activePointers) continue
@@ -208,7 +253,14 @@ class SonoraBridge(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                disarmLongPress()
                 val id = event.getPointerId(index)
+                if (longPressed.remove(id)) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        cancelActivePointers("leftover after long-press UP")
+                    }
+                    return true
+                }
                 if (activePointers.remove(id) != null) {
                     nativeTouch(
                         id.toLong(), 2, event.getX(index), event.getY(index),
@@ -231,6 +283,8 @@ class SonoraBridge(
                 }
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
+                disarmLongPress()
+                longPressed.clear()
                 cancelActivePointers("action=${event.actionMasked}")
             }
             else -> {
@@ -481,6 +535,7 @@ class SonoraBridge(
     private external fun nativeSurfaceDestroyed()
     private external fun nativeInsets(l: Float, t: Float, r: Float, b: Float, ime: Float)
     private external fun nativeTouch(id: Long, phase: Int, x: Float, y: Float, force: Float)
+    private external fun nativeRightClick(x: Float, y: Float)
     private external fun nativeSeedTextInput(): Boolean
     private external fun nativeTextChanged(text: String, start: Int, end: Int)
     private external fun nativeKey(key: Int)
@@ -488,6 +543,9 @@ class SonoraBridge(
     private external fun nativeFrame()
 
     companion object {
+        private const val LONG_PRESS_MS = 450L
+        private const val LONG_PRESS_SLOP_PX = 48f
+
         init {
             System.loadLibrary("gpui_android")
         }

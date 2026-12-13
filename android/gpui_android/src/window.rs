@@ -426,6 +426,30 @@ impl AndroidWindow {
         self.schedule_frame();
     }
 
+    /// Dispatch a right-button press and release at one point: what a long press means on
+    /// touch, so every context menu the desktop opens with the right button opens here too.
+    /// The release lands where the press did, which menus read as "keep open".
+    pub fn handle_right_click(&self, x: f32, y: f32) {
+        let density = *self.scale_factor.borrow();
+        let position = gpui::point(gpui::px(x / density), gpui::px(y / density));
+        if let Some(callback) = self.on_input.borrow_mut().as_mut() {
+            callback(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            callback(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }));
+        }
+        self.schedule_frame();
+    }
+
     /// The focused field's text and UTF-16 selection, for seeding Android's hidden editor.
     pub fn input_text_state(&self) -> Option<(String, usize, usize)> {
         let mut handler = self.input_handler.borrow_mut();

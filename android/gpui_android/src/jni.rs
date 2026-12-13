@@ -317,6 +317,19 @@ pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeTouch(
     });
 }
 
+/// Called from `SonoraBridge` when a touch is held long enough to mean a right click.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeRightClick(
+    _raw_env: *mut JNIEnv,
+    _class: jobject,
+    x: jfloat,
+    y: jfloat,
+) {
+    with_window_mut(|window| {
+        window.handle_right_click(x, y);
+    });
+}
+
 /// Called from `SonoraBridge`'s text watcher after the hidden editor changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeTextChanged(
