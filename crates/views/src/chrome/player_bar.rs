@@ -34,7 +34,12 @@ use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellSwap};
 use crate::shared::transport::Transport;
 use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume, volume_slider};
 
-const SEEK_MAX: f32 = 560.;
+const SEEK_MAX: f32 = 680.;
+/// The widest either side of the classic bar grows. Past it the extra room
+/// becomes margin at both ends instead of stretching the title and the volume
+/// away from the transport, so a very wide window (a Quest panel pulled
+/// large) keeps the proportions of an ordinary desktop window.
+const SIDE_MAX: f32 = 480.;
 const VOLUME_WIDTH: f32 = 110.;
 /// The least a volume slider that gives way to the seek bar shrinks to.
 const VOLUME_TIGHT: f32 = 72.;
@@ -1021,14 +1026,16 @@ impl PlayerBar {
                     None => column.gap_1().child(transport).child(seek),
                 };
                 base.items_center()
+                    .justify_center()
                     .gap_4()
-                    .child(now_playing)
+                    .child(now_playing.max_w(px(SIDE_MAX)))
                     .child(column)
                     .child(
                         div()
                             .flex()
                             .flex_1()
                             .min_w_0()
+                            .max_w(px(SIDE_MAX))
                             .items_center()
                             .justify_end()
                             .gap_2()

@@ -56,6 +56,11 @@ impl Render for Grab {
 pub struct ScrubberState {
     id: SharedString,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether this scrubber claimed the touch drag now in progress. Every
+    /// scrubber hears every touch drag, so only the one the touch started on
+    /// may answer its moves: a volume drag at the bar's right end otherwise
+    /// reads as a seek to the end of the track.
+    touch_claimed: Rc<Cell<bool>>,
 }
 
 impl ScrubberState {
@@ -63,6 +68,7 @@ impl ScrubberState {
         Self {
             id: id.into(),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            touch_claimed: Rc::new(Cell::new(false)),
         }
     }
 
@@ -105,6 +111,7 @@ pub struct Scrubber {
     base: Stateful<Div>,
     id: SharedString,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    touch_claimed: Rc<Cell<bool>>,
     fraction: f32,
     filled: Hsla,
     empty: Hsla,
@@ -135,6 +142,7 @@ impl Scrubber {
             base: div().id(ElementId::Name(state.id.clone())),
             id: state.id.clone(),
             bounds: state.bounds.clone(),
+            touch_claimed: state.touch_claimed.clone(),
             fraction: fraction.clamp(0., 1.),
             filled: gpui::white(),
             empty: gpui::black(),
@@ -274,6 +282,7 @@ impl RenderOnce for Scrubber {
             mut base,
             id,
             bounds,
+            touch_claimed,
             fraction,
             filled,
             empty,
@@ -299,10 +308,12 @@ impl RenderOnce for Scrubber {
         let state = Rc::new(ScrubberState {
             id: id.clone(),
             bounds: bounds.clone(),
+            touch_claimed: touch_claimed.clone(),
         });
         let on_move = on_move.map(Rc::new);
         let on_release = on_release.map(Rc::new);
         let touch_bounds = bounds.clone();
+        let touch_claimed = touch_claimed.clone();
         let touch_state = state.clone();
         let touch_move = on_move.clone();
         let touch_release = on_release.clone();
@@ -538,6 +549,7 @@ impl RenderOnce for Scrubber {
                 return;
             }
             let bounds = touch_bounds.clone();
+            let claimed = touch_claimed.clone();
             let state = touch_state.clone();
             let on_move = touch_move.clone();
             let on_release = touch_release.clone();
@@ -545,10 +557,26 @@ impl RenderOnce for Scrubber {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                if event.phase == TouchPhase::Started
-                    && !bounds.get().contains(&event.start_position)
-                {
-                    return;
+                // Only the scrubber the touch started on answers it. Without
+                // the claim, every other scrubber on screen hears the moves
+                // too and reads the finger's place on its own track.
+                match event.phase {
+                    TouchPhase::Started => {
+                        claimed.set(bounds.get().contains(&event.start_position));
+                        if !claimed.get() {
+                            return;
+                        }
+                    }
+                    TouchPhase::Moved => {
+                        if !claimed.get() {
+                            return;
+                        }
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        if !claimed.replace(false) {
+                            return;
+                        }
+                    }
                 }
                 window.prevent_default();
                 match event.phase {
