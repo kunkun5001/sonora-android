@@ -37,9 +37,34 @@ android {
         }
     }
 
+    // Fixed signing key when CI provides one (secrets SONORA_KEYSTORE_BASE64
+    // etc., decoded by the workflow): every build then overwrites the last
+    // install in place, keeping logins. Without it, the per-runner debug key
+    // is used as before and updates need an uninstall first.
+    val sonoraKeystore = System.getenv("SONORA_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (sonoraKeystore != null) {
+            create("sonora") {
+                storeFile = file(sonoraKeystore)
+                storePassword = System.getenv("SONORA_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SONORA_KEY_ALIAS") ?: "sonora"
+                keyPassword = System.getenv("SONORA_KEY_PASSWORD")
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (sonoraKeystore != null) {
+                signingConfig = signingConfigs.getByName("sonora")
+            }
+        }
         release {
             isMinifyEnabled = false   // Rust symbols are already stripped by cargo
+            if (sonoraKeystore != null) {
+                signingConfig = signingConfigs.getByName("sonora")
+            }
         }
     }
 
