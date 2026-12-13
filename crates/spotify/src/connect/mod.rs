@@ -1459,12 +1459,15 @@ async fn when_ready<T>(future: Option<impl Future<Output = T>>) -> T {
 
 /// Display name shown in the Connect device list.
 fn device_name(naming: &Naming) -> String {
-    let host = gethostname::gethostname();
-    let host = host.to_string_lossy();
+    // Android's hostname is "localhost"; the platform provider knows the
+    // name the user gave the device (or its model) instead.
+    let host = music::device_name().unwrap_or_else(|| {
+        gethostname::gethostname().to_string_lossy().into_owned()
+    });
     let host = host.trim();
     match (naming, host) {
         (Naming::Custom(name), _) if !name.trim().is_empty() => name.trim().to_owned(),
-        (Naming::App, _) | (_, "") => DEVICE_NAME.to_owned(),
+        (Naming::App, _) | (_, "") | (_, "localhost") => DEVICE_NAME.to_owned(),
         (Naming::Computer, host) => host.to_owned(),
         (Naming::AppOnComputer | Naming::Custom(_), host) => format!("{DEVICE_NAME} ({host})"),
     }

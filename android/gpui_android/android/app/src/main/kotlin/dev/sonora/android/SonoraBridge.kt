@@ -233,6 +233,19 @@ class SonoraBridge(
         SonoraMedia.playback(playing, stopped, positionMs)
     }
 
+    /** The name other devices should see: the user's device name, else the model. */
+    fun deviceName(): String {
+        val named = try {
+            android.provider.Settings.Global.getString(
+                context.contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME,
+            )
+        } catch (e: Exception) {
+            null
+        }
+        return named?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL ?: "Sonora"
+    }
+
     fun density(): Float = context.resources.displayMetrics.density
     fun refreshRate(): Float = surfaceView.display?.refreshRate ?: 60f
     fun isNightMode(): Boolean =

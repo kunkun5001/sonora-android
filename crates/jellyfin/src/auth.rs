@@ -32,8 +32,9 @@ pub fn device_id() -> String {
 
 /// The name this machine goes by on the server's devices page.
 pub fn device_name() -> String {
-    let name = gethostname::gethostname().to_string_lossy().into_owned();
-    match name.trim().is_empty() {
+    let name = music::device_name()
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    match name.trim().is_empty() || name.trim() == "localhost" {
         true => CLIENT.to_owned(),
         false => name,
     }

@@ -1294,6 +1294,25 @@ pub fn set_browser_opener(opener: fn(&str)) {
 }
 
 static APP_RETURNER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static DEVICE_NAME_PROVIDER: std::sync::OnceLock<fn() -> Option<String>> =
+    std::sync::OnceLock::new();
+
+/// Registers the platform device-name provider. Called once at startup on
+/// Android, where the hostname is just "localhost" and Connect would list the
+/// phone under that name.
+pub fn set_device_name_provider(provider: fn() -> Option<String>) {
+    let _ = DEVICE_NAME_PROVIDER.set(provider);
+}
+
+/// The name this device goes by to other devices, when the platform knows a
+/// better one than the hostname.
+pub fn device_name() -> Option<String> {
+    DEVICE_NAME_PROVIDER
+        .get()
+        .and_then(|provider| provider())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty() && name != "localhost")
+}
 
 /// Registers the platform hook that brings the app back to the front after a
 /// browser sign-in redirect lands. Called once at startup on Android.

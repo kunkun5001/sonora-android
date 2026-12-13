@@ -245,6 +245,11 @@ fn bridge_string_arg(method: &str, value: &str) {
     });
 }
 
+/// The user-visible device name (Settings device name, else the model).
+pub fn device_name() -> Option<String> {
+    bridge_string("deviceName")
+}
+
 /// Bring the main Activity back to the front after a browser sign-in.
 pub fn bring_to_front() {
     call_bridge("bringToFront");
