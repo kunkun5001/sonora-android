@@ -415,6 +415,8 @@ impl PlayerBar {
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.playback.read(cx).shown_track(cx);
         track_details(shown.as_ref(), &self.playback, false, Self::menu_at, cx)
+            .flex_1()
+            .min_w_0()
     }
 
     fn menu_at(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
@@ -821,10 +823,16 @@ impl PlayerBar {
         }
     }
 
-    /// Whether the title and artist show beside the cover, which needs a window from
-    /// `Room::Snug` up.
-    pub(crate) fn shows_track(window: &Window) -> bool {
-        Chrome::window_room(window).fits(Room::Snug)
+    /// Whether the title and artist show beside the cover. They always do: below
+    /// `Room::Snug` (a portrait phone) the secondary transport controls fold away
+    /// instead, and the title truncates into whatever room is left.
+    pub(crate) fn shows_track(_window: &Window) -> bool {
+        true
+    }
+
+    /// Whether the bar is too narrow for shuffle and repeat beside the title.
+    fn compact_transport(window: &Window) -> bool {
+        !Chrome::window_room(window).fits(Room::Snug)
     }
 
     /// Gives `base` the bar's ground: the frosted surface or the secondary colour the settings
@@ -1149,7 +1157,7 @@ impl Render for PlayerBar {
                         .items_center()
                         .gap_3()
                         .child(self.artwork(window, cx))
-                        .child(Transport::new(&self.playback)),
+                        .child(Transport::new(&self.playback).compact(Self::compact_transport(window))),
                 )
                 .child(
                     div()
@@ -1207,7 +1215,7 @@ impl Render for PlayerBar {
                 let shown = self.playback.read(cx).shown_track(cx);
                 base.items_center()
                     .gap(rems(MINIMAL_GAP))
-                    .child(div().flex_none().child(Transport::new(&self.playback)))
+                    .child(div().flex_none().child(Transport::new(&self.playback).compact(Self::compact_transport(window))))
                     .child(
                         // The seek bar runs under the cover and the title both. Opening
                         // it fades them out and puts its clocks in their place.
@@ -1263,7 +1271,7 @@ impl Render for PlayerBar {
                     transport: div()
                         .flex()
                         .items_center()
-                        .child(Transport::new(&self.playback))
+                        .child(Transport::new(&self.playback).compact(Self::compact_transport(window)))
                         .into_any_element(),
                     seek: seek.into_any_element(),
                     tools: Some(buttons.into_any_element()),

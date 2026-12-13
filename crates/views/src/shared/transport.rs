@@ -27,6 +27,7 @@ pub(crate) struct LikeButton {
 pub(crate) struct Transport {
     playback: Entity<Playback>,
     big: bool,
+    compact: bool,
 }
 
 impl LikeButton {
@@ -92,11 +93,19 @@ impl Transport {
         Self {
             playback: playback.clone(),
             big: false,
+            compact: false,
         }
     }
 
     pub(crate) fn big(mut self, big: bool) -> Self {
         self.big = big;
+        self
+    }
+
+    /// Drops shuffle and repeat, for a narrow bar where the track title needs the room
+    /// more than the secondary controls do.
+    pub(crate) fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
         self
     }
 }
@@ -111,7 +120,7 @@ struct Waiting {
 
 impl RenderOnce for Transport {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (playback, big) = (&self.playback, self.big);
+        let (playback, big, compact) = (&self.playback, self.big, self.compact);
         let frosted = big && ambient::shown(cx);
         let waiting = waiting(cx);
 
@@ -119,11 +128,11 @@ impl RenderOnce for Transport {
             .flex()
             .items_center()
             .gap_2()
-            .child(shuffle(playback, frosted, cx))
+            .when(!compact, |this| this.child(shuffle(playback, frosted, cx)))
             .child(previous(playback, frosted, waiting.as_ref(), cx))
             .child(toggle(playback, big, frosted, waiting.as_ref(), cx))
             .child(next(playback, frosted, waiting.as_ref(), cx))
-            .child(repeat(playback, frosted, cx))
+            .when(!compact, |this| this.child(repeat(playback, frosted, cx)))
     }
 }
 
