@@ -302,6 +302,10 @@ impl RenderOnce for Scrubber {
         });
         let on_move = on_move.map(Rc::new);
         let on_release = on_release.map(Rc::new);
+        let touch_bounds = bounds.clone();
+        let touch_state = state.clone();
+        let touch_move = on_move.clone();
+        let touch_release = on_release.clone();
 
         let at = move |state: &ScrubberState, position: Point<Pixels>| match vertical {
             true => state.climb_at(position.y, pad),
@@ -529,10 +533,6 @@ impl RenderOnce for Scrubber {
         // then jumped to the release point. Claim the touch drag when it
         // starts on the track and feed every phase through the same handlers
         // the mouse path uses, so the value follows the finger linearly.
-        let touch_bounds = bounds.clone();
-        let touch_state = state.clone();
-        let touch_move = on_move.clone();
-        let touch_release = on_release.clone();
         let paint_touch = move |_: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
             if !enabled {
                 return;
