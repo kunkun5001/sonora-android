@@ -318,10 +318,6 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                     .pb(theme.metrics.control_small + px(GAP) * 2.)
                     .flex()
                     .justify_center()
-                    .on_children_prepainted({
-                        let panel_at = volume.panel_at.clone();
-                        move |bounds, _, _| panel_at.set(bounds.first().copied())
-                    })
                     .on_scroll(cx.listener(turn_volume))
                     .on_hover(cx.listener(|this: &mut V, hovering: &bool, _, cx| {
                         this.volume().over_zone = *hovering;
@@ -338,6 +334,12 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                                 div()
                                     .px(reach)
                                     .mx(Pixels::ZERO - reach)
+                                    .on_children_prepainted({
+                                        let panel_at = volume.panel_at.clone();
+                                        move |bounds, _, _| {
+                                            panel_at.set(bounds.first().copied())
+                                        }
+                                    })
                                     .child(panel)
                                     .rising("volume-rise"),
                             ),
