@@ -29,6 +29,9 @@ pub(crate) struct RisingVolume {
     over_panel: bool,
     /// Whether the slider is being dragged, which keeps it up wherever the pointer goes.
     pub(crate) held: bool,
+    /// Whether a tap pinned the slider up. Touch has no hover to raise it, so on
+    /// Android tapping the speaker button toggles this instead of muting.
+    pinned: bool,
     slider: ScrubberState,
 }
 
@@ -39,13 +42,14 @@ impl RisingVolume {
             over_zone: false,
             over_panel: false,
             held: false,
+            pinned: false,
             slider: ScrubberState::new(id),
         }
     }
 
     /// Whether the slider is up.
     pub(crate) fn open(&self) -> bool {
-        self.parked() || self.held
+        self.parked() || self.held || self.pinned
     }
 
     /// Whether the pointer rests on any part of the control.
@@ -58,6 +62,7 @@ impl RisingVolume {
         self.over_button = false;
         self.over_zone = false;
         self.over_panel = false;
+        self.pinned = false;
     }
 }
 
@@ -255,6 +260,16 @@ fn mute_button<V: VolumeHost>(level: f32, cx: &mut Context<V>) -> Button {
         .icon(volume_icon(level))
         .snapping()
         .on_click(cx.listener(|this: &mut V, _, _, cx| {
+            // On touch there is no hover to raise the slider, so the button's
+            // job is showing and hiding it; muting by tap only surprises.
+            // Sliding to zero still silences. Desktop keeps click-to-mute.
+            #[cfg(target_os = "android")]
+            {
+                let volume = this.volume();
+                volume.pinned = !volume.pinned;
+                cx.notify();
+            }
+            #[cfg(not(target_os = "android"))]
             this.playback()
                 .update(cx, |playback, cx| playback.toggle_muted(cx));
         }))

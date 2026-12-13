@@ -11,7 +11,17 @@ use gpui::{
 };
 
 const TRACK: f32 = 0.5;
+// Touch needs a bigger target than a mouse: a 24px hit strip and 12px thumb
+// are hard to grab with a finger, and the drag then never starts. On Android
+// the hit strip is 40px and the thumb 20px (at the usual 8px pad); a tap
+// anywhere on the strip already jumps the value there, and the drag captures.
+#[cfg(target_os = "android")]
+const THUMB: f32 = 2.5;
+#[cfg(not(target_os = "android"))]
 const THUMB: f32 = 1.5;
+#[cfg(target_os = "android")]
+const HIT: f32 = 5.;
+#[cfg(not(target_os = "android"))]
 const HIT: f32 = 3.;
 const BUBBLE: f32 = 7.;
 /// How far the bubble stands off the track unless `lift` says otherwise.
