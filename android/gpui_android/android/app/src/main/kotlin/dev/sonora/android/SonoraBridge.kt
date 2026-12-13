@@ -414,6 +414,29 @@ class SonoraBridge(
         }
     }
 
+    // ---- sign-in WebView (the `webview` crate's Android backend) ---------
+
+    fun webViewOpen(
+        url: String,
+        title: String,
+        script: String?,
+        style: String?,
+        shown: Boolean,
+        clear: Boolean,
+    ): Boolean = SonoraWebView.open(context, url, title, script, style, shown, clear)
+
+    fun webViewClosed(): Boolean = SonoraWebView.isClosed()
+
+    fun webViewHost(): String? = SonoraWebView.host()
+
+    fun webViewCookies(url: String): String? = SonoraWebView.cookies(url)
+
+    fun webViewLoad(url: String) = SonoraWebView.load(url)
+
+    fun webViewRun(script: String) = SonoraWebView.run(script)
+
+    fun webViewClose() = SonoraWebView.close()
+
     fun setClipboard(text: String) {
         try {
             val clipboard =

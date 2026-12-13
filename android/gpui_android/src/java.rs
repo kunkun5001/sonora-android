@@ -260,6 +260,114 @@ pub fn open_url(url: &str) {
     bridge_string_arg("openUrl", url);
 }
 
+/// Opens the sign-in WebView window; false when a shown window already holds the slot.
+pub fn webview_open(
+    url: &str,
+    title: &str,
+    script: Option<&str>,
+    style: Option<&str>,
+    shown: bool,
+    clear: bool,
+) -> bool {
+    let mut opened = false;
+    with_bridge(|env, bridge| {
+        let mut strings = Vec::with_capacity(4);
+        for value in [Some(url), Some(title), script, style] {
+            let string = match value {
+                Some(value) => match env.new_string(value) {
+                    Ok(string) => JObject::from(string),
+                    Err(error) => {
+                        log::warn!("cannot create a WebView string: {error}");
+                        JObject::null()
+                    }
+                },
+                None => JObject::null(),
+            };
+            strings.push(string);
+        }
+        let args = [
+            JValue::Object(&strings[0]),
+            JValue::Object(&strings[1]),
+            JValue::Object(&strings[2]),
+            JValue::Object(&strings[3]),
+            JValue::Bool(u8::from(shown)),
+            JValue::Bool(u8::from(clear)),
+        ];
+        match env.call_method(
+            bridge.as_obj(),
+            "webViewOpen",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)Z",
+            &args,
+        ) {
+            Ok(value) => opened = value.z().unwrap_or(false),
+            Err(error) => log::warn!("SonoraBridge.webViewOpen failed: {error}"),
+        }
+        clear_exception(env);
+    });
+    opened
+}
+
+/// Whether the WebView window is gone (closed by the user, or never opened).
+pub fn webview_closed() -> bool {
+    let mut closed = true;
+    with_bridge(|env, bridge| {
+        match env.call_method(bridge.as_obj(), "webViewClosed", "()Z", &[]) {
+            Ok(value) => closed = value.z().unwrap_or(true),
+            Err(error) => log::warn!("SonoraBridge.webViewClosed failed: {error}"),
+        }
+        clear_exception(env);
+    });
+    closed
+}
+
+/// The host the WebView window is currently on.
+pub fn webview_host() -> Option<String> {
+    bridge_string("webViewHost")
+}
+
+/// The `Cookie` header the WebView store would send to `url`.
+pub fn webview_cookies(url: &str) -> Option<String> {
+    let mut header = None;
+    with_bridge(|env, bridge| {
+        let Ok(text) = env.new_string(url) else {
+            return;
+        };
+        let args = [JValue::Object(&text)];
+        match env.call_method(
+            bridge.as_obj(),
+            "webViewCookies",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &args,
+        ) {
+            Ok(value) => {
+                if let Ok(object) = value.l()
+                    && !object.is_null()
+                {
+                    header = env.get_string(&JString::from(object)).ok().map(String::from);
+                }
+            }
+            Err(error) => log::warn!("SonoraBridge.webViewCookies failed: {error}"),
+        }
+        clear_exception(env);
+    });
+    header.filter(|header| !header.is_empty())
+}
+
+/// Loads `url` in the WebView window.
+pub fn webview_load(url: &str) {
+    bridge_string_arg("webViewLoad", url);
+}
+
+/// Runs `script` in the WebView window's current page.
+pub fn webview_run(script: &str) {
+    bridge_string_arg("webViewRun", script);
+}
+
+/// Closes the WebView window.
+pub fn webview_close() {
+    call_bridge("webViewClose");
+}
+
 /// Put text on the system clipboard.
 pub fn set_clipboard(text: &str) {
     bridge_string_arg("setClipboard", text);

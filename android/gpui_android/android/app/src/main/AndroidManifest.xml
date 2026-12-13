@@ -46,6 +46,15 @@
             </intent-filter>
         </activity>
 
+        <!-- The sign-in browser window (YouTube Music and friends): a WebView whose
+             cookies Rust reads back once the proof cookie lands. -->
+        <activity
+            android:name=".WebViewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|uiMode|smallestScreenSize" />
+
         <!-- Keeps the MediaStyle notification foreground while audio plays. -->
         <service
             android:name=".MediaPlaybackService"

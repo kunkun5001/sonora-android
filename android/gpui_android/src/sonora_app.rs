@@ -94,6 +94,28 @@ pub fn run() {
     music::set_browser_opener(crate::java::open_url);
     music::set_app_returner(crate::java::bring_to_front);
     music::set_device_name_provider(crate::java::device_name);
+    // Cookie sign-ins (YouTube Music, Apple, SoundCloud, Deezer) run in a WebView
+    // window instead of asking for a pasted cookie header.
+    webview::set_android_backend(webview::AndroidBackend {
+        open: |target, style| {
+            crate::java::webview_open(
+                &target.url,
+                &target.title,
+                target.script.as_deref(),
+                style,
+                target.shown,
+                // A sign-in starts from a cleared store; a scripted or check window
+                // keeps whatever session the last sign-in left.
+                target.sign_in,
+            )
+        },
+        closed: crate::java::webview_closed,
+        host: crate::java::webview_host,
+        cookies: crate::java::webview_cookies,
+        load: crate::java::webview_load,
+        run: crate::java::webview_run,
+        close: crate::java::webview_close,
+    });
 
     if is_running() {
         // A second Activity was created before the old one was destroyed (a quick

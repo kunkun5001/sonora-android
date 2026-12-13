@@ -23,6 +23,7 @@ sonora = [
     "dep:icons",
     "dep:input",
     "dep:music",
+    "dep:webview",
     "dep:router",
     "dep:state",
     "dep:storage",
@@ -75,6 +76,7 @@ i18n = { path = "../../../sonora-src/crates/i18n", optional = true }
 icons = { path = "../../../sonora-src/crates/icons", optional = true }
 input = { path = "../../../sonora-src/crates/input", optional = true }
 music = { path = "../../../sonora-src/crates/music", optional = true }
+webview = { path = "../../../sonora-src/crates/webview", optional = true }
 router = { path = "../../../sonora-src/crates/router", optional = true }
 state = { path = "../../../sonora-src/crates/state", features = ["bundled-sqlite"], optional = true }
 storage = { path = "../../../sonora-src/crates/storage", optional = true }
