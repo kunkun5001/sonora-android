@@ -350,7 +350,11 @@ impl LocalClient {
 
     /// The library tracks `paths` name, each once and in order, and how many paths named a file
     /// the library does not hold. A path is matched as written first, then by where it really
-    /// leads, so a `..` or a folder reached through a link still finds its file.
+    /// leads, so a `..` or a folder reached through a link still finds its file. Last, the
+    /// tail of the path is matched: a playlist picked through Android's document picker is
+    /// copied elsewhere before it is read, so its relative entries resolve against the copy
+    /// and name nothing, while `samsung-music/Over_the_Horizon_2026.mp3` still names the
+    /// library's file by its last components.
     fn find_files(&self, paths: &[PathBuf]) -> (Vec<String>, usize) {
         let known: HashSet<&Path> = self
             .scanned
@@ -365,15 +369,19 @@ impl LocalClient {
         let mut seen = HashSet::new();
         let mut skipped = 0;
         for path in paths {
-            let id = known.get(path.as_path()).copied().or_else(|| {
-                let real = std::fs::canonicalize(path).ok()?;
-                known.get(real.as_path()).copied().or_else(|| {
-                    resolved
-                        .get_or_insert_with(|| resolve(&known))
-                        .get(&real)
-                        .copied()
+            let id = known
+                .get(path.as_path())
+                .copied()
+                .or_else(|| {
+                    let real = std::fs::canonicalize(path).ok()?;
+                    known.get(real.as_path()).copied().or_else(|| {
+                        resolved
+                            .get_or_insert_with(|| resolve(&known))
+                            .get(&real)
+                            .copied()
+                    })
                 })
-            });
+                .or_else(|| suffix_match(path, &known));
             match id {
                 Some(file) if seen.insert(file) => {
                     found.push(TrackId::Local(file.to_path_buf()).to_string())
@@ -396,6 +404,41 @@ impl LocalClient {
         });
         tracks
     }
+}
+
+
+/// The one library path whose last components are the entry's, preferring the longest tail
+/// that names a single file. A tail naming several files is no match at all, since picking
+/// one would put the wrong song in the playlist.
+fn suffix_match<'a>(path: &Path, known: &HashSet<&'a Path>) -> Option<&'a Path> {
+    let tail: Vec<_> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    for length in (1..=tail.len().min(4)).rev() {
+        let wanted = &tail[tail.len() - length..];
+        let mut matches = known.iter().filter(|candidate| {
+            let parts: Vec<_> = candidate
+                .components()
+                .filter_map(|component| match component {
+                    std::path::Component::Normal(part) => {
+                        Some(part.to_string_lossy().into_owned())
+                    }
+                    _ => None,
+                })
+                .collect();
+            parts.len() >= length && parts[parts.len() - length..] == *wanted
+        });
+        match (matches.next(), matches.next()) {
+            (Some(only), None) => return Some(only),
+            (Some(_), Some(_)) => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A stored playlist as the app shows it. Its cover is the picture the listener gave it, or
