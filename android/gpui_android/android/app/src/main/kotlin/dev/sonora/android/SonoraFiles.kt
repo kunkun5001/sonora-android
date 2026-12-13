@@ -111,19 +111,25 @@ object SonoraFiles {
         return ready
     }
 
-    private fun mediaPermission(): String =
-        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-        else Manifest.permission.READ_EXTERNAL_STORAGE
+    // targetSdk 32: on Android 13+ the granular READ_MEDIA_AUDIO grant is
+    // recorded but MediaStore still gates on the legacy permission, so
+    // ask for and accept either.
+    private fun mediaPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 33)
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_EXTERNAL_STORAGE)
+        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 
     private fun hasMediaPermission(activity: Activity): Boolean =
-        activity.checkSelfPermission(mediaPermission()) == PackageManager.PERMISSION_GRANTED
+        mediaPermissions().any {
+            activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
 
     /** Grants first if needed; the marker lands in [result] either way. */
     private fun startMedia(activity: Activity) {
         if (hasMediaPermission(activity)) {
             result = MEDIA_MARKER
         } else {
-            activity.requestPermissions(arrayOf(mediaPermission()), REQUEST_PERMISSION)
+            activity.requestPermissions(mediaPermissions(), REQUEST_PERMISSION)
         }
     }
 
@@ -134,7 +140,7 @@ object SonoraFiles {
         // must not leave a stale marker for the next prompt to pick up.
         if (promptPending) {
             result =
-                if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) MEDIA_MARKER else ""
+                if (grants.any { it == PackageManager.PERMISSION_GRANTED }) MEDIA_MARKER else ""
         }
         return true
     }
@@ -151,11 +157,13 @@ object SonoraFiles {
             // A scan after the permission was revoked: ask again, answer empty
             // this time; the next rescan picks the library up.
             activity.runOnUiThread {
-                activity.requestPermissions(arrayOf(mediaPermission()), REQUEST_PERMISSION)
+                activity.requestPermissions(mediaPermissions(), REQUEST_PERMISSION)
             }
             return ""
         }
         val paths = mutableListOf<String>()
+        var seen = 0
+        var missing = 0
         try {
             activity.contentResolver.query(
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -167,6 +175,7 @@ object SonoraFiles {
                 null, null, null,
             )?.use { cursor ->
                 while (cursor.moveToNext()) {
+                    seen++
                     val path = cursor.getString(0) ?: continue
                     val duration = if (cursor.isNull(1)) 0L else cursor.getLong(1)
                     val isMusic = !cursor.isNull(2) && cursor.getInt(2) != 0
@@ -175,13 +184,13 @@ object SonoraFiles {
                         .any { it in lower }
                     if (systemSound) continue
                     if (!isMusic && duration < 30_000) continue
-                    if (File(path).exists()) paths.add(path)
+                    if (File(path).exists()) paths.add(path) else missing++
                 }
             }
         } catch (e: Exception) {
             Log.w("SonoraFiles", "MediaStore query failed: $e")
         }
-        Log.i("SonoraFiles", "MediaStore lists ${paths.size} audio files")
+        Log.i("SonoraFiles", "MediaStore: $seen rows, ${paths.size} usable, $missing not openable by path")
         return paths.joinToString("\n")
     }
 
