@@ -309,17 +309,23 @@ impl Worker {
 
     /// Moves playback between Sonora and another Connect device.
     async fn transfer(&mut self, to: String) {
-        if self.playback.device == to {
-            // The roster may be stale; refresh it instead of silently doing nothing.
-            self.refresh_roster().await;
-            return;
-        }
         let mine = self.session.device_id().to_owned();
+        let active_here = self.active_since.is_some();
+        if self.playback.device == to && !(active_here && to != mine) {
+            // The roster may be stale; refresh it instead of silently doing nothing,
+            // then carry on if the refresh says playback is not there after all.
+            // Playback active here while the roster names the target is stale by
+            // definition, so that press goes straight to the transfer: making the
+            // user press twice, once to refresh and once to move, is the bug.
+            self.refresh_roster().await;
+            if self.playback.device == to {
+                return;
+            }
+        }
         if self.mode != Mode::Publish && (to == mine || self.playback.device.is_empty()) {
             self.out.send(Event::TransferFailed(to)).ok();
             return;
         }
-        let active_here = self.active_since.is_some();
         let inbound = to == mine;
         if inbound && active_here {
             return;
@@ -342,10 +348,25 @@ impl Worker {
                     .confirmed_transfer_state
                     .is_none_or(|sent| sent.elapsed() > TRANSFER_STATE_AGE))
         {
-            if !blocked {
+            // Publish until Spotify's cluster confirms this device holds
+            // playback. The first cluster back often still names the previous
+            // holder, so one publish used to fail the press and the second
+            // press, publishing again, worked. Retry here instead, and if a
+            // state was confirmed before, move anyway: the target extrapolates
+            // the position from its timestamp.
+            let had_confirmed = self.confirmed_transfer_state.is_some();
+            let mut attempt = 0;
+            while !blocked && attempt < TRANSFER_ATTEMPTS {
+                attempt += 1;
                 self.put(PutStateReason::PlayerStateChanged).await;
+                if self.confirmed_transfer_state.is_some() {
+                    break;
+                }
+                if attempt < TRANSFER_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
+                }
             }
-            if blocked || self.confirmed_transfer_state.is_none() {
+            if !had_confirmed && self.confirmed_transfer_state.is_none() {
                 log::warn!(
                     "connect: cannot move playback without confirmation of the current state"
                 );
