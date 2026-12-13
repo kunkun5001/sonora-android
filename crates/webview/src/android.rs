@@ -44,6 +44,8 @@ pub(crate) struct Window {
     /// Where cookies are read from, as a URL `CookieManager` can scope to.
     landing: String,
     domain: String,
+    sign_in: bool,
+    proof: Vec<String>,
 }
 
 impl Window {
@@ -58,6 +60,8 @@ impl Window {
         Ok(Self {
             landing: landing_url(&target.landing),
             domain: target.domain.clone(),
+            sign_in: target.sign_in,
+            proof: target.proof.clone(),
         })
     }
 
@@ -71,6 +75,12 @@ impl Window {
 
     pub(crate) fn fetch(&mut self) -> Option<Vec<Cookie>> {
         let header = (BACKEND.get()?.cookies)(&self.landing)?;
+        // The user taps 完了 to hand the cookies over; a tap before the session is
+        // ready must not read as a signed-out landing (which reloads the sign-in
+        // page) or end the sign-in, so an unproven header is no answer at all.
+        if self.sign_in && !crate::proven(&header, &self.proof) {
+            return None;
+        }
         Some(
             header
                 .split(';')

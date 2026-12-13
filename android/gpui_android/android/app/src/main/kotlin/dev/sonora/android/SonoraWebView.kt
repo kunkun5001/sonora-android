@@ -61,6 +61,15 @@ object SonoraWebView {
     @Volatile
     private var shown = false
 
+    /** A sign-in window hands its cookies over only once the user taps 完了, after
+     * picking the account/channel: proof cookies land before that choice is made,
+     * so closing on their arrival would capture the wrong account. */
+    @Volatile
+    private var signIn = false
+
+    @Volatile
+    private var completed = false
+
     private var activity: WebViewActivity? = null
     private var offscreen: WebView? = null
     private var script: String? = null
@@ -86,6 +95,8 @@ object SonoraWebView {
         closed = false
         host = null
         this.shown = shown
+        this.signIn = clear
+        this.completed = false
         this.script = script
         this.style = style
         handler.post {
@@ -120,14 +131,24 @@ object SonoraWebView {
 
     fun host(): String? = host
 
-    /** The Cookie header the store would send to [url], or null when it holds none. */
-    fun cookies(url: String): String? =
-        try {
+    /** The Cookie header the store would send to [url], or null when it holds none.
+     * A sign-in window answers only after 完了, and only once per tap, so a tap made
+     * before the session is ready does not end the sign-in. */
+    fun cookies(url: String): String? {
+        if (signIn && shown && !completed) return null
+        completed = false
+        return try {
             CookieManager.getInstance().getCookie(url)
         } catch (e: Exception) {
             Log.w("SonoraWebView", "getCookie failed: $e")
             null
         }
+    }
+
+    /** The 完了 button: capture the cookies as they stand now. */
+    internal fun complete() {
+        completed = true
+    }
 
     fun load(url: String) {
         handler.post { current()?.loadUrl(url) }
@@ -251,6 +272,12 @@ class WebViewActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(32, 0, 0, 0)
         }
+        val done = Button(this).apply {
+            text = "完了"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(38, 92, 64))
+            setOnClickListener { SonoraWebView.complete() }
+        }
         val close = Button(this).apply {
             text = "✕"
             setTextColor(Color.WHITE)
@@ -263,6 +290,13 @@ class WebViewActivity : ComponentActivity() {
             addView(
                 title,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+            )
+            addView(
+                done,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
             )
             addView(
                 close,
