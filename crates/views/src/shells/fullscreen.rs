@@ -111,6 +111,12 @@ const DOCK_BLUR: Pixels = px(8.);
 /// Below this the dock's blur is not worth a layer of its own.
 const DOCK_BLUR_LEAST: Pixels = px(0.05);
 const REST: Duration = Duration::from_millis(1000);
+/// How long a press holds the controls up on touch, where no hover keeps them awake and a
+/// tap has to leave time to reach a control. A mouse press rests as hover does.
+#[cfg(target_os = "android")]
+const PRESS_REST: Duration = Duration::from_secs(4);
+#[cfg(not(target_os = "android"))]
+const PRESS_REST: Duration = REST;
 const WAKE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How far the pointer has to travel, in pixels, before it wakes the controls, so the drift a
 /// resting hand gives a trackpad or a sensitive mouse leaves them asleep.
@@ -145,6 +151,9 @@ pub struct FullscreenView {
     track_menu: ItemMenu,
     context_menu: Option<(music::Track, Point<Pixels>)>,
     last_moved: Instant,
+    /// When the controls may next sleep. A press pushes it further out than hover does, and
+    /// hover never pulls it back in.
+    rest_at: Instant,
     /// Where the pointer was when it last woke the controls, which motion is measured from.
     last_pos: Option<Point<Pixels>>,
     inside: bool,
@@ -298,6 +307,7 @@ impl FullscreenView {
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             context_menu: None,
             last_moved: Instant::now(),
+            rest_at: Instant::now(),
             last_pos: None,
             inside: true,
             left: false,
@@ -410,15 +420,26 @@ impl FullscreenView {
     }
 
     fn stir(&mut self, cx: &mut Context<Self>) {
+        self.stir_for(REST, cx);
+    }
+
+    /// Wakes the controls and holds them up for `hold`, never shortening a longer hold a
+    /// press already set. Anything busy at the deadline — a seek or volume drag, an open
+    /// menu — re-arms instead of letting them sleep underneath it.
+    fn stir_for(&mut self, hold: Duration, cx: &mut Context<Self>) {
         if !self.awake {
             self.flip(true);
             cx.notify();
         }
         self.last_moved = Instant::now();
+        self.rest_at = self.rest_at.max(Instant::now() + hold);
+        let wait = self.rest_at.saturating_duration_since(Instant::now());
         self.rest = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REST).await;
+            cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
-                if this.last_moved.elapsed() < REST {
+                if Instant::now() < this.rest_at {
+                    // A press pushed the deadline out while this timer slept.
+                    this.stir_for(Duration::ZERO, cx);
                     return;
                 }
                 if this.busy(cx) {
@@ -433,6 +454,12 @@ impl FullscreenView {
             })
             .ok();
         }));
+    }
+
+    /// A press, or its release: on touch this is what raises the controls, so it holds
+    /// them up long enough to tap one, and every interaction starts that wait over.
+    fn press(&mut self, cx: &mut Context<Self>) {
+        self.stir_for(PRESS_REST, cx);
     }
 
     fn hover(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1420,7 +1447,7 @@ impl FullscreenView {
     fn rouse(&mut self, cx: &mut Context<Self>) {
         cx.stop_propagation();
         cx.show_cursor();
-        self.stir(cx);
+        self.press(cx);
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -1932,10 +1959,17 @@ impl Render for FullscreenView {
             // frame before the dormant layer first paints.
             .capture_any_mouse_down(cx.listener(
                 |this, _: &MouseDownEvent, _, cx| match this.awake {
-                    true => this.poke(cx),
+                    true => this.press(cx),
                     false => this.rouse(cx),
                 },
             ))
+            // Letting go starts the wait over too, so a seek drag that outlasted it
+            // still leaves the controls up afterwards.
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if this.awake {
+                    this.press(cx);
+                }
+            }))
             // A trackpad reports fingers that only touch it as a scroll that moves nothing.
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if event.delta.pixel_delta(window.line_height()) != Point::default() {
