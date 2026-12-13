@@ -43,11 +43,91 @@ pub enum Naming {
     Custom(String),
 }
 
+/// A local file handed to another Sonora: what it is, so the receiver can match its own
+/// library, and where to fetch it from the sender when it has no copy. `path` is the
+/// sender's own file and never crosses the wire.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalHandoff {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
+    pub file_name: String,
+    pub size: u64,
+    /// The sender's LAN download address for this file, token included, while it serves it.
+    pub url: Option<String>,
+    pub path: Option<std::path::PathBuf>,
+}
+
+impl LocalHandoff {
+    /// The id a local file is published under, in the shape Spotify itself uses for local
+    /// files (`local:artist:album:title:seconds`, each part percent-encoded), so other
+    /// clients at least name the song and a Sonora can read it back.
+    pub fn id(&self) -> String {
+        format!(
+            "local:{}:{}:{}:{}",
+            encode(&self.artist),
+            encode(&self.album),
+            encode(&self.title),
+            self.duration_ms / 1000
+        )
+    }
+
+    /// Reads a handoff back from a published local id, for when the richer metadata did
+    /// not survive the trip and only the id names the song.
+    pub fn from_id(id: &str) -> Option<Self> {
+        let mut parts = id.strip_prefix("local:")?.split(':');
+        let artist = decode(parts.next()?);
+        let album = decode(parts.next()?);
+        let title = decode(parts.next()?);
+        let seconds: u64 = parts.next()?.parse().ok()?;
+        Some(Self {
+            title,
+            artist,
+            album,
+            duration_ms: seconds * 1000,
+            ..Default::default()
+        })
+    }
+}
+
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && at + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[at + 1..at + 3], 16)
+        {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// A particular occurrence of a provider track in the queue, stable as it moves through playback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueuedTrack {
-    /// The provider's own id. The queue report leaves files and stations out, so no other id
-    /// reaches a provider here.
+    /// The provider's own id, or a local file's `local:…` id when `local` is set. Stations
+    /// are left out of the queue report.
     pub id: String,
     pub uid: String,
     pub queued: bool,
@@ -57,6 +137,8 @@ pub struct QueuedTrack {
     pub added_by: Option<String>,
     /// Whether the provider mixed this track in as a recommendation, as smart shuffle does.
     pub recommended: bool,
+    /// Set when the occurrence is a local file another Sonora can take over.
+    pub local: Option<LocalHandoff>,
 }
 
 impl QueuedTrack {
@@ -68,6 +150,7 @@ impl QueuedTrack {
             uid: String::new(),
             added_by: None,
             recommended: false,
+            local: None,
         }
     }
 }
@@ -389,5 +472,26 @@ impl Connect {
 
     pub fn jams(&self) -> bool {
         self.jams
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalHandoff;
+
+    #[test]
+    fn local_id_round_trips_names_with_colons_and_unicode() {
+        let handoff = LocalHandoff {
+            title: "Over the Horizon: 2026".into(),
+            artist: "Samsung".into(),
+            album: "着信音".into(),
+            duration_ms: 217_522,
+            ..Default::default()
+        };
+        let read = LocalHandoff::from_id(&handoff.id()).unwrap();
+        assert_eq!(read.title, handoff.title);
+        assert_eq!(read.artist, handoff.artist);
+        assert_eq!(read.album, handoff.album);
+        assert_eq!(read.duration_ms, 217_000);
     }
 }

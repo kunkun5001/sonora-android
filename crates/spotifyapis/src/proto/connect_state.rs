@@ -814,6 +814,7 @@ impl ProvidedTrack {
         queued: bool,
         suggested: bool,
         added_by: Option<&str>,
+        extra: &[(String, String)],
     ) -> Self {
         let mut metadata = HashMap::from([
             ("context_uri".to_owned(), context.to_owned()),
@@ -825,8 +826,13 @@ impl ProvidedTrack {
         if let Some(adder) = added_by {
             metadata.insert("added_by".into(), adder.into());
         }
+        metadata.extend(extra.iter().cloned());
         Self {
-            uri: crate::id::track_uri(id),
+            // A local file is named the way Spotify names its own local files.
+            uri: match id.strip_prefix("local:") {
+                Some(_) => format!("spotify:{id}"),
+                None => crate::id::track_uri(id),
+            },
             uid,
             provider: match (queued, suggested) {
                 (true, _) => "queue",

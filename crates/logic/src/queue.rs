@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use music::connect::QueuedTrack;
+use music::connect::{LocalHandoff, QueuedTrack};
 use music::{ArtistRef, ItemId, ReleaseDate, Track, TrackId, TrackMeta};
 use serde::{Deserialize, Serialize};
 
@@ -737,7 +737,7 @@ impl<O: Clone + PartialEq> Order<O> {
     }
 
     /// The upcoming play order reported to other clients, the suggestions with it, so another
-    /// device shows what plays on here once the collection runs out. Local files stay out.
+    /// device shows what plays on here once the collection runs out.
     pub fn connect_upcoming(&self) -> impl Iterator<Item = QueuedTrack> + '_ {
         self.upcoming.iter().filter_map(connect_entry)
     }
@@ -1511,22 +1511,43 @@ fn queue_uid() -> String {
     format!("sonora-{:016x}", fastrand::u64(..))
 }
 
-/// Excludes local files and stations from the provider's queue report while retaining
-/// occurrence identities.
+/// The queue report's view of one occurrence, retaining its identity. A local file is
+/// reported with what another Sonora needs to take it over; a station stays out, since
+/// nothing on the other end could play it as this app does.
 fn connect_entry<O>(entry: &Entry<O>) -> Option<QueuedTrack> {
-    let id = entry.id()?.provider()?;
+    let track = &entry.track;
+    let (id, local) = match entry.id()? {
+        TrackId::Provider(id) => (id.clone(), None),
+        TrackId::Local(path) => {
+            let handoff = LocalHandoff {
+                title: track.name.clone(),
+                artist: track.artists.to_string(),
+                album: track.album.to_string(),
+                duration_ms: track.duration.as_millis() as u64,
+                file_name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                size: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+                url: None,
+                path: Some(path.clone()),
+            };
+            (handoff.id(), Some(handoff))
+        }
+        TrackId::Station(_) => return None,
+    };
     Some(QueuedTrack {
-        id: id.to_owned(),
+        id,
         uid: entry.uid.clone(),
         queued: entry.kind == QueueKind::Queued,
         suggested: entry.kind == QueueKind::Suggested,
         recommended: entry.recommended,
-        added_by: entry
-            .track
+        added_by: track
             .meta
             .added_by
             .as_ref()
             .map(|person| person.id.clone()),
+        local,
     })
 }
 

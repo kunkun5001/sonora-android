@@ -35,8 +35,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 
 use music::connect::{
-    Collection, Command, Connect, Device, DeviceKind, Elsewhere, Event, Mode, Naming, QueuedTrack,
-    Repeat, Request as Input, Roster, Snapshot, Start,
+    Collection, Command, Connect, Device, DeviceKind, Elsewhere, Event, LocalHandoff, Mode,
+    Naming, QueuedTrack, Repeat, Request as Input, Roster, Snapshot, Start,
 };
 
 const DEVICE_NAME: &str = "Sonora";
@@ -854,6 +854,7 @@ impl Worker {
     fn playback_context(&self, now: &Snapshot, track: &QueuedTrack) -> (String, bool) {
         match shared(now) {
             Some(context) => (collection_uri(context, self.session.username()), false),
+            None if track.local.is_some() => (format!("spotify:{}", track.id), true),
             None => (track_uri(&track.id), true),
         }
     }
@@ -874,6 +875,7 @@ impl Worker {
         let (uri, standalone) = self.playback_context(now, track);
         let entry = |track: &QueuedTrack, index| {
             let uid = self.uids.at(&uri, track, index, standalone);
+            let extra = local_metadata(track);
             let mut provided = ProvidedTrack::for_queue(
                 &track.id,
                 uid,
@@ -881,6 +883,7 @@ impl Worker {
                 track.queued,
                 track.suggested,
                 track.added_by.as_deref(),
+                &extra,
             );
             if track.recommended && !track.queued {
                 RECOMMENDED.clone_into(&mut provided.provider);
@@ -1947,6 +1950,62 @@ fn track_id(uri: &str) -> Option<String> {
     uri_id(uri).map(str::to_owned)
 }
 
+/// What a local file's published entry carries so another Sonora can take it over: the
+/// song's names for matching its own library, and the sender's LAN address for the file
+/// itself when it has no copy.
+fn local_metadata(track: &QueuedTrack) -> Vec<(String, String)> {
+    let Some(local) = &track.local else {
+        return Vec::new();
+    };
+    let mut extra = vec![
+        ("sonora_local".to_owned(), "1".to_owned()),
+        ("sonora_title".to_owned(), local.title.clone()),
+        ("sonora_artist".to_owned(), local.artist.clone()),
+        ("sonora_album".to_owned(), local.album.clone()),
+        (
+            "sonora_duration_ms".to_owned(),
+            local.duration_ms.to_string(),
+        ),
+        ("sonora_file_name".to_owned(), local.file_name.clone()),
+        ("sonora_size".to_owned(), local.size.to_string()),
+    ];
+    if let Some(url) = &local.url {
+        extra.push(("sonora_url".to_owned(), url.clone()));
+    }
+    extra
+}
+
+/// Reads a local handoff back from a published entry's metadata, falling back to what the
+/// local id itself names when the metadata did not survive.
+fn handoff_of(id: &str, metadata: &HashMap<String, String>) -> Option<LocalHandoff> {
+    let mut handoff = LocalHandoff::from_id(id)?;
+    let get = |key: &str| metadata.get(key).filter(|value| !value.is_empty()).cloned();
+    if let Some(title) = get("sonora_title") {
+        handoff.title = title;
+    }
+    if let Some(artist) = get("sonora_artist") {
+        handoff.artist = artist;
+    }
+    if let Some(album) = get("sonora_album") {
+        handoff.album = album;
+    }
+    if let Some(duration) = get("sonora_duration_ms").and_then(|v| v.parse().ok()) {
+        handoff.duration_ms = duration;
+    }
+    handoff.file_name = get("sonora_file_name").unwrap_or_default();
+    handoff.size = get("sonora_size").and_then(|v| v.parse().ok()).unwrap_or(0);
+    handoff.url = get("sonora_url");
+    Some(handoff)
+}
+
+/// The queue id an entry names: a catalogue id, or a local file's `local:…` id.
+fn entry_id(uri: &str) -> Option<String> {
+    if let Some(local) = uri.strip_prefix("spotify:local:") {
+        return Some(format!("local:{local}"));
+    }
+    uri_id(uri).map(str::to_owned)
+}
+
 /// Reads the queue entries Spotify shows, with contributor attribution when available.
 fn listed(tracks: &[ProvidedTrack], limit: usize) -> Vec<QueuedTrack> {
     tracks
@@ -1959,8 +2018,13 @@ fn listed(tracks: &[ProvidedTrack], limit: usize) -> Vec<QueuedTrack> {
 
 /// Retains occurrence provenance alongside the catalogue ID used for display.
 fn listed_track(track: &ProvidedTrack) -> Option<QueuedTrack> {
+    let id = match track.track_id() {
+        Some(id) => id.to_owned(),
+        None => entry_id(&track.uri)?,
+    };
     Some(QueuedTrack {
-        id: track.track_id()?.to_owned(),
+        local: handoff_of(&id, &track.metadata),
+        id,
         uid: track.uid.clone(),
         queued: track.is_queued(),
         suggested: track.provider == "autoplay",
@@ -1971,7 +2035,12 @@ fn listed_track(track: &ProvidedTrack) -> Option<QueuedTrack> {
 
 /// Retains Spotify's occurrence UID when reconstructing a local queue from context rows.
 fn context_entry(track: &ContextTrack, queued: bool) -> Option<QueuedTrack> {
-    let mut entry = QueuedTrack::new(track.track_id()?.into_owned(), queued);
+    let id = match track.track_id() {
+        Some(id) => id.into_owned(),
+        None => entry_id(track.uri.as_deref()?)?,
+    };
+    let mut entry = QueuedTrack::new(id.clone(), queued);
+    entry.local = handoff_of(&id, &track.metadata);
     entry.uid = track.uid.clone().unwrap_or_default();
     entry.recommended =
         !queued && track.metadata.get("provider").map(String::as_str) == Some(RECOMMENDED);
