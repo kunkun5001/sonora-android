@@ -437,6 +437,18 @@ class SonoraBridge(
 
     fun webViewClose() = SonoraWebView.close()
 
+    // ---- SAF file prompts (GPUI prompt_for_paths) ------------------------
+
+    fun filePromptStart(mode: Int, multiple: Boolean, name: String?): Boolean =
+        SonoraFiles.start(context as? android.app.Activity, mode, multiple, name)
+
+    fun filePromptTake(): String? = SonoraFiles.take()
+
+    fun filePromptResult(request: Int, code: Int, data: Intent?): Boolean {
+        val activity = context as? android.app.Activity ?: return false
+        return SonoraFiles.onResult(activity, request, code, data)
+    }
+
     fun setClipboard(text: String) {
         try {
             val clipboard =

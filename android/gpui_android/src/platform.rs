@@ -280,19 +280,28 @@ impl Platform for AndroidPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
-        // todo!(): ACTION_OPEN_DOCUMENT via ActivityResult. Returns `content://` URIs, which
-        // is milestone 5's SAF work — the paths returned here are not ordinary filesystem paths.
-        todo!("SAF ACTION_OPEN_DOCUMENT; see milestone 5")
+        // SAF picker via the Kotlin bridge; picked trees/files are copied into app
+        // storage there, so the paths are ordinary filesystem paths the local
+        // provider can scan. A tree pick is single-folder: SAF has no multi-tree.
+        crate::java::prompt_paths(options.directories, options.multiple, None)
     }
 
     fn prompt_for_new_path(
         &self,
         _directory: &std::path::Path,
-        _suggested_name: Option<&str>,
+        suggested_name: Option<&str>,
     ) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<PathBuf>>> {
-        todo!("SAF ACTION_CREATE_DOCUMENT")
+        let receiver = crate::java::prompt_paths(false, false, Some(suggested_name.unwrap_or("sonora-export")));
+        let (sender, mapped) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let outcome = futures::executor::block_on(receiver)
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("file prompt was dropped")))
+                .map(|paths| paths.and_then(|paths| paths.into_iter().next()));
+            let _ = sender.send(outcome);
+        });
+        mapped
     }
 
     fn can_select_mixed_files_and_dirs(&self) -> bool {
@@ -305,9 +314,8 @@ impl Platform for AndroidPlatform {
     }
 
     fn open_with_system(&self, path: &std::path::Path) {
-        // todo!(): Intent.ACTION_VIEW with a FileProvider URI and the path's MIME type.
-        let _ = path;
-        todo!()
+        // No FileProvider is set up yet; log instead of crashing the app.
+        log::warn!("open_with_system is not implemented on Android: {}", path.display());
     }
 
     // ---- 7. app lifecycle -----------------------------------------------------

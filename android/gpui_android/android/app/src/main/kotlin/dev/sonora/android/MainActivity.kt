@@ -81,6 +81,13 @@ class MainActivity : ComponentActivity() {
         registerBackCallback()
     }
 
+    @Deprecated("SAF picker result; forwarded to the bridge")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        bridge.filePromptResult(requestCode, resultCode, data)
+    }
+
     private fun registerBackCallback() {
         val callback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {

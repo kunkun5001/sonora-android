@@ -412,6 +412,78 @@ fn call_method(env: &mut JNIEnv, bridge: &GlobalRef, method: &str) {
     }
 }
 
+/// Opens the SAF file prompt (tree, files, or create when `create_name` is set) and
+/// resolves with the copied paths, `None` on cancel. Polls the bridge from a thread:
+/// the picker result lands there from `onActivityResult`, and a large folder copy can
+/// take a while, so the wait is generous.
+pub fn prompt_paths(
+    directories: bool,
+    multiple: bool,
+    create_name: Option<&str>,
+) -> futures::channel::oneshot::Receiver<anyhow::Result<Option<Vec<std::path::PathBuf>>>> {
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    let mode = match (create_name, directories) {
+        (Some(_), _) => 2,
+        (None, true) => 0,
+        (None, false) => 1,
+    };
+    let name = create_name.map(str::to_owned);
+    std::thread::spawn(move || {
+        let outcome = (|| {
+            if !file_prompt_start(mode, multiple, name.as_deref()) {
+                anyhow::bail!("cannot launch the Android file picker");
+            }
+            // Thirty minutes: copying a large music folder is the slow case.
+            for _ in 0..9000 {
+                if let Some(result) = bridge_string("filePromptTake") {
+                    if result.is_empty() {
+                        return Ok(None);
+                    }
+                    if let Some(error) = result.strip_prefix("ERROR:") {
+                        anyhow::bail!("file picker failed: {error}");
+                    }
+                    return Ok(Some(
+                        result.lines().map(std::path::PathBuf::from).collect(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            anyhow::bail!("file picker timed out")
+        })();
+        let _ = sender.send(outcome);
+    });
+    receiver
+}
+
+fn file_prompt_start(mode: i32, multiple: bool, name: Option<&str>) -> bool {
+    let mut started = false;
+    with_bridge(|env, bridge| {
+        let name = match name {
+            Some(name) => match env.new_string(name) {
+                Ok(text) => JObject::from(text),
+                Err(_) => JObject::null(),
+            },
+            None => JObject::null(),
+        };
+        let args = [
+            JValue::Int(mode),
+            JValue::Bool(u8::from(multiple)),
+            JValue::Object(&name),
+        ];
+        match env.call_method(
+            bridge.as_obj(),
+            "filePromptStart",
+            "(IZLjava/lang/String;)Z",
+            &args,
+        ) {
+            Ok(value) => started = value.z().unwrap_or(false),
+            Err(error) => log::warn!("SonoraBridge.filePromptStart failed: {error}"),
+        }
+        clear_exception(env);
+    });
+    started
+}
+
 /// Detach the platform from Kotlin. Called on shutdown.
 pub fn shutdown() {
     *BRIDGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
