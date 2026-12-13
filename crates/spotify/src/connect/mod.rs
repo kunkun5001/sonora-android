@@ -66,6 +66,8 @@ const PREVIOUS: usize = 10;
 
 // Give playback time to apply a remote command before publishing its resulting state.
 const ACK_DELAY: Duration = Duration::from_millis(600);
+/// How long an acknowledgement waits for the snapshot it reports, in ACK_DELAYs.
+const ACK_WAITS: u8 = 50;
 const RENAME_DELAY: Duration = Duration::from_millis(800);
 const OBSERVER_RETRY: Duration = Duration::from_secs(10);
 // Give cluster updates time to reflect a new local playback claim.
@@ -126,6 +128,8 @@ struct Worker {
     /// Command ID and sender echoed in the next state update.
     last_command: (u32, String),
     ack_at: Option<Instant>,
+    /// How many times the acknowledgement has waited for a snapshot.
+    ack_waits: u8,
     rename_at: Option<Instant>,
     playback: ClusterPlayback,
     pending: Option<PutStateReason>,
@@ -183,6 +187,7 @@ impl Worker {
             claimed_at: None,
             last_command: (0, String::new()),
             ack_at: None,
+            ack_waits: 0,
             rename_at: None,
             playback: ClusterPlayback::default(),
             pending: None,
@@ -247,9 +252,20 @@ impl Worker {
                 () = wait_until(self.registration_retry) => self.refresh_roster().await,
                 () = wait_until(put_at) => self.flush().await,
                 () = wait_until(self.ack_at) => {
-                    self.ack_at = None;
+                    // The acknowledgement echoes the command in a state
+                    // update. A receiver still loading the handed-over queue
+                    // has no snapshot to report yet; dropping the ack then
+                    // left the sender waiting, so keep asking until it lands.
                     if self.now.is_some() {
+                        self.ack_at = None;
+                        self.ack_waits = 0;
                         self.want_put(PutStateReason::PlayerStateChanged);
+                    } else if self.ack_waits < ACK_WAITS {
+                        self.ack_waits += 1;
+                        self.ack_at = Some(Instant::now() + ACK_DELAY);
+                    } else {
+                        self.ack_at = None;
+                        self.ack_waits = 0;
                     }
                 }
             }
@@ -324,24 +340,27 @@ impl Worker {
                 return;
             }
         }
-        // Keep Dealer responsive while Spotify waits for the transfer acknowledgement.
-        if inbound {
-            let session = self.session.clone();
-            tokio::spawn(async move {
-                if let Err(error) = move_playback(&session, &from, &to).await {
-                    log::warn!("connect: cannot move playback here: {error}");
+        // Keep Dealer responsive while Spotify waits for the transfer
+        // acknowledgement, whichever way playback moves. The transfer request
+        // only answers once the target has taken playback and reported it,
+        // and Spotify may ask this device things over Dealer meanwhile;
+        // awaiting it here froze the loop that answers, so a Sonora-to-Sonora
+        // transfer hung in its loading state while either side worked with
+        // the official app, which never blocks its Dealer.
+        if from == mine && !inbound {
+            self.claimed_at = None;
+            self.confirmed_transfer_state = None;
+        }
+        let session = self.session.clone();
+        let out = self.out.clone();
+        tokio::spawn(async move {
+            if let Err(error) = move_playback(&session, &from, &to).await {
+                log::warn!("connect: cannot move playback: {error}");
+                if !inbound {
+                    out.send(Event::TransferFailed(to)).ok();
                 }
-            });
-            return;
-        }
-        match move_playback(&self.session, &from, &to).await {
-            Ok(()) if from == mine => {
-                self.claimed_at = None;
-                self.confirmed_transfer_state = None;
             }
-            Ok(()) => {}
-            Err(error) => log::warn!("connect: cannot move playback: {error}"),
-        }
+        });
     }
 
     /// Switches between a playable device and a hidden Dealer subscription.
@@ -1043,6 +1062,7 @@ impl Worker {
             self.out.send(Event::Command(command)).ok();
         }
         self.ack_at = Some(Instant::now() + ACK_DELAY);
+        self.ack_waits = 0;
     }
 
     /// Rejects a pending Play when its context read is superseded or the connection closes.
@@ -1057,6 +1077,7 @@ impl Worker {
             start.is_some_and(|start| self.out.send(Event::Command(Command::Start(start))).is_ok());
         reply.send(delivered);
         self.ack_at = Some(Instant::now() + ACK_DELAY);
+        self.ack_waits = 0;
     }
 
     /// Starts from supplied rows when possible, resolving the context for missing occurrences.
