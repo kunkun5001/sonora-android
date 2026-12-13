@@ -75,9 +75,10 @@ impl Window {
 
     pub(crate) fn fetch(&mut self) -> Option<Vec<Cookie>> {
         let header = (BACKEND.get()?.cookies)(&self.landing)?;
-        // The user taps 完了 to hand the cookies over; a tap before the session is
-        // ready must not read as a signed-out landing (which reloads the sign-in
-        // page) or end the sign-in, so an unproven header is no answer at all.
+        // Until a proof cookie lands, an unproven header is no answer at all:
+        // reading it as a signed-out landing would reload the sign-in page
+        // mid-flow. Once proven, `poll` captures and closes automatically —
+        // account/channel choice happens in Sonora, not in this window.
         if self.sign_in && !crate::proven(&header, &self.proof) {
             return None;
         }
