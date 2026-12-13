@@ -449,6 +449,12 @@ class SonoraBridge(
         return SonoraFiles.onResult(activity, request, code, data)
     }
 
+    fun mediaPermissionResult(request: Int, grants: IntArray): Boolean =
+        SonoraFiles.onPermission(request, grants)
+
+    /** Device music paths from MediaStore, newline-joined; "" without permission. */
+    fun mediaAudioPaths(): String = SonoraFiles.mediaPaths(context as? android.app.Activity)
+
     fun setClipboard(text: String) {
         try {
             val clipboard =

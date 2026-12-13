@@ -144,10 +144,52 @@ fn scan_running(
 
     let mut files = Vec::new();
     let mut folders = Vec::new();
+    let mut file_parents: HashSet<PathBuf> = HashSet::new();
     let mut reached = Vec::new();
     let mut unavailable = Vec::new();
     for root in roots {
         reached.push(root.clone());
+        // A root may be one audio file (the Android MediaStore expansion):
+        // take it as found, and note its folder once for cover art.
+        if root.is_file() {
+            if is_audio_file(root)
+                && let Some((mtime, size)) = stat(root)
+            {
+                let known = remembered
+                    .files
+                    .get(root)
+                    .is_some_and(|known| known.mtime == mtime && known.size == size);
+                files.push(Found {
+                    path: root.clone(),
+                    mtime,
+                    size,
+                    known,
+                });
+                if let Some(parent) = root.parent()
+                    && file_parents.insert(parent.to_path_buf())
+                {
+                    let images = std::fs::read_dir(parent)
+                        .map(|listing| {
+                            listing
+                                .flatten()
+                                .map(|entry| entry.path())
+                                .filter(|path| is_image_file(path))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    folders.push(Folder {
+                        path: parent.to_path_buf(),
+                        mtime: std::fs::metadata(parent)
+                            .ok()
+                            .and_then(|info| folder_stamp(&info))
+                            .unwrap_or(0),
+                        known: false,
+                        images,
+                    });
+                }
+            }
+            continue;
+        }
         walk(
             root,
             &remembered,
@@ -157,6 +199,9 @@ fn scan_running(
             &mut unavailable,
         );
     }
+    // The same file can arrive twice (a watched folder and MediaStore).
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
     let failed = |path: &Path| {
         unavailable
             .iter()
@@ -1009,6 +1054,18 @@ pub(super) fn is_audio_file(path: &Path) -> bool {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
             AUDIO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+        })
+}
+
+/// Whether a file beside the music could be its cover art.
+fn is_image_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp"
+            )
         })
 }
 

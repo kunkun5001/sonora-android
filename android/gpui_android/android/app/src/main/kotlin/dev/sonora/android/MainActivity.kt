@@ -88,6 +88,15 @@ class MainActivity : ComponentActivity() {
         bridge.filePromptResult(requestCode, resultCode, data)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        bridge.mediaPermissionResult(requestCode, grantResults)
+    }
+
     private fun registerBackCallback() {
         val callback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {

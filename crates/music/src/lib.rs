@@ -1304,6 +1304,29 @@ pub fn set_device_name_provider(provider: fn() -> Option<String>) {
     let _ = DEVICE_NAME_PROVIDER.set(provider);
 }
 
+/// The pseudo-folder stored in the local folder list for the device's whole
+/// music library (Android MediaStore). It is not a real path: the local
+/// provider expands it through [`media_audio_files`] at scan time, so the
+/// library follows the device index without copying anything.
+pub const MEDIA_STORE_ROOT: &str = "mediastore:audio";
+
+static MEDIA_AUDIO_LISTER: std::sync::OnceLock<fn() -> Vec<std::path::PathBuf>> =
+    std::sync::OnceLock::new();
+
+/// Registers the platform MediaStore lister. Called once at startup on Android.
+pub fn set_media_audio_lister(lister: fn() -> Vec<std::path::PathBuf>) {
+    let _ = MEDIA_AUDIO_LISTER.set(lister);
+}
+
+/// Every audio file the platform media index knows, as real paths the local
+/// provider can open in place. Empty off Android or without permission.
+pub fn media_audio_files() -> Vec<std::path::PathBuf> {
+    MEDIA_AUDIO_LISTER
+        .get()
+        .map(|lister| lister())
+        .unwrap_or_default()
+}
+
 /// The name this device goes by to other devices, when the platform knows a
 /// better one than the hostname.
 pub fn device_name() -> Option<String> {

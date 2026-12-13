@@ -707,6 +707,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.theme();
+        // The Android MediaStore pseudo-folder reads as what it is, not as a path.
+        let label = match path.as_str() {
+            music::MEDIA_STORE_ROOT => "Device music (MediaStore)".to_owned(),
+            _ => path.clone(),
+        };
 
         div()
             .id(SharedString::from(format!("local-folder-item-{path}")))
@@ -730,7 +735,7 @@ impl SettingsView {
                         div()
                             .min_w_0()
                             .truncate()
-                            .child(ClippedText::new("path", path.clone())),
+                            .child(ClippedText::new("path", label)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("open-local-folder-{path}")))

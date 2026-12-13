@@ -94,6 +94,8 @@ pub fn run() {
     music::set_browser_opener(crate::java::open_url);
     music::set_app_returner(crate::java::bring_to_front);
     music::set_device_name_provider(crate::java::device_name);
+    // Local music can come from the device MediaStore index, read in place.
+    music::set_media_audio_lister(crate::java::media_audio_files);
     // Cookie sign-ins (YouTube Music, Apple, SoundCloud, Deezer) run in a WebView
     // window instead of asking for a pasted cookie header.
     webview::set_android_backend(webview::AndroidBackend {

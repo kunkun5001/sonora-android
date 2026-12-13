@@ -52,6 +52,19 @@ impl LocalProvider {
     ) -> Result<ProviderSession> {
         let cache_dir = self.cache_dir.clone();
         let index = self.index.clone();
+        // The MediaStore pseudo-folder expands to the device's indexed audio
+        // files, read in place; real folders pass through untouched.
+        let mut expanded: Vec<PathBuf> = Vec::new();
+        for path in &paths {
+            if path.as_os_str() == music::MEDIA_STORE_ROOT {
+                let files = music::media_audio_files();
+                log::info!("local: MediaStore lists {} audio files", files.len());
+                expanded.extend(files);
+            } else {
+                expanded.push(path.clone());
+            }
+        }
+        let paths = expanded;
         let roots = paths.clone();
         let mut scanned = tokio::task::spawn_blocking(move || {
             scan::reserved(&paths, &cache_dir, &index, ticket, depth)

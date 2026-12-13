@@ -1,9 +1,14 @@
 package dev.sonora.android
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 
@@ -18,9 +23,13 @@ import java.io.File
  */
 object SonoraFiles {
     const val REQUEST = 4711
+    const val REQUEST_PERMISSION = 4712
     const val MODE_TREE = 0
     const val MODE_FILES = 1
     const val MODE_CREATE = 2
+
+    /** Pseudo-folder Rust stores for the MediaStore library; see music::MEDIA_STORE_ROOT. */
+    const val MEDIA_MARKER = "mediastore:audio"
 
     private val KEEP_EXTENSIONS = setOf(
         "mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "aiff", "aif",
@@ -29,6 +38,8 @@ object SonoraFiles {
 
     @Volatile
     private var result: String? = null
+    @Volatile
+    private var promptPending = false
     private var mode = MODE_TREE
 
     /** Launches the system picker. False when no Activity can take it. */
@@ -36,6 +47,32 @@ object SonoraFiles {
         if (activity == null) return false
         this.mode = mode
         result = null
+        promptPending = true
+        // Adding a music folder (the multiple-directory prompt) first offers
+        // the device library: MediaStore reads songs in place, no copy, the
+        // way Spotify mobile does. The SAF folder import stays as the
+        // alternative for music the media index does not know.
+        if (mode == MODE_TREE && multiple) {
+            activity.runOnUiThread {
+                AlertDialog.Builder(activity)
+                    .setTitle("ローカル音楽")
+                    .setItems(
+                        arrayOf(
+                            "端末の音楽を使う（MediaStore・コピーなし）",
+                            "フォルダを選ぶ（アプリ内にコピー）",
+                        )
+                    ) { _, which ->
+                        if (which == 0) startMedia(activity) else launch(activity, mode, multiple, name)
+                    }
+                    .setOnCancelListener { result = "" }
+                    .show()
+            }
+            return true
+        }
+        return launch(activity, mode, multiple, name)
+    }
+
+    private fun launch(activity: Activity, mode: Int, multiple: Boolean, name: String?): Boolean {
         val intent = when (mode) {
             MODE_TREE -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 addFlags(
@@ -67,8 +104,85 @@ object SonoraFiles {
     /** The finished prompt's paths, newline-joined; "" for cancel, null while pending. */
     fun take(): String? {
         val ready = result
-        if (ready != null) result = null
+        if (ready != null) {
+            result = null
+            promptPending = false
+        }
         return ready
+    }
+
+    private fun mediaPermission(): String =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun hasMediaPermission(activity: Activity): Boolean =
+        activity.checkSelfPermission(mediaPermission()) == PackageManager.PERMISSION_GRANTED
+
+    /** Grants first if needed; the marker lands in [result] either way. */
+    private fun startMedia(activity: Activity) {
+        if (hasMediaPermission(activity)) {
+            result = MEDIA_MARKER
+        } else {
+            activity.requestPermissions(arrayOf(mediaPermission()), REQUEST_PERMISSION)
+        }
+    }
+
+    /** Permission answer for [startMedia]. True when it was ours. */
+    fun onPermission(request: Int, grants: IntArray): Boolean {
+        if (request != REQUEST_PERMISSION) return false
+        // Only a waiting folder prompt consumes this; a bare rescan request
+        // must not leave a stale marker for the next prompt to pick up.
+        if (promptPending) {
+            result =
+                if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) MEDIA_MARKER else ""
+        }
+        return true
+    }
+
+    /**
+     * Every music file in the device index, newline-joined real paths.
+     * With READ_MEDIA_AUDIO the FUSE layer lets the app open other apps'
+     * media by path, so Rust reads tags and plays in place. Ringtones,
+     * notifications and alarms are left out; short clips too.
+     */
+    fun mediaPaths(activity: Activity?): String {
+        if (activity == null) return ""
+        if (!hasMediaPermission(activity)) {
+            // A scan after the permission was revoked: ask again, answer empty
+            // this time; the next rescan picks the library up.
+            activity.runOnUiThread {
+                activity.requestPermissions(arrayOf(mediaPermission()), REQUEST_PERMISSION)
+            }
+            return ""
+        }
+        val paths = mutableListOf<String>()
+        try {
+            activity.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(
+                    @Suppress("DEPRECATION") MediaStore.Audio.Media.DATA,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.IS_MUSIC,
+                ),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val path = cursor.getString(0) ?: continue
+                    val duration = if (cursor.isNull(1)) 0L else cursor.getLong(1)
+                    val isMusic = !cursor.isNull(2) && cursor.getInt(2) != 0
+                    val lower = path.lowercase()
+                    val systemSound = listOf("/ringtones/", "/notifications/", "/alarms/")
+                        .any { it in lower }
+                    if (systemSound) continue
+                    if (!isMusic && duration < 30_000) continue
+                    if (File(path).exists()) paths.add(path)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("SonoraFiles", "MediaStore query failed: $e")
+        }
+        Log.i("SonoraFiles", "MediaStore lists ${paths.size} audio files")
+        return paths.joinToString("\n")
     }
 
     /** Handles the picker result. True when it was ours. */

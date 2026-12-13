@@ -412,6 +412,20 @@ fn call_method(env: &mut JNIEnv, bridge: &GlobalRef, method: &str) {
     }
 }
 
+/// Every audio file in the device MediaStore index, as paths Rust opens in
+/// place. Empty without the READ_MEDIA_AUDIO permission (Kotlin re-asks).
+pub fn media_audio_files() -> Vec<std::path::PathBuf> {
+    bridge_string("mediaAudioPaths")
+        .map(|paths| {
+            paths
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Opens the SAF file prompt (tree, files, or create when `create_name` is set) and
 /// resolves with the copied paths, `None` on cancel. Polls the bridge from a thread:
 /// the picker result lands there from `onActivityResult`, and a large folder copy can
