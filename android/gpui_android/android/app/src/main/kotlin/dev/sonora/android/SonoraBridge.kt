@@ -65,6 +65,15 @@ class SonoraBridge(
     private val drainPosted = AtomicBoolean(false)
     private val framePosted = AtomicBoolean(false)
     private var updatingText = false
+
+    /**
+     * Pointers currently down, id -> last position. GPUI's recognizer only
+     * accepts a new touch while idle, so a single lost ACTION_UP (laser
+     * sliding off the Quest panel mid-press, focus change, ...) would wedge
+     * it and silently eat every later tap. Tracking actives here lets us
+     * synthesize the missing cancel and keep the stream well-formed.
+     */
+    private val activePointers = mutableMapOf<Int, Pair<Float, Float>>()
     private val drainRunnable = Runnable {
         drainPosted.set(false)
         nativeDrainMainThread()
@@ -94,6 +103,9 @@ class SonoraBridge(
         // Without this, Android letterboxes us above the status bar and the insets read zero.
         surfaceView.systemUiVisibility = 0
         surfaceView.setOnTouchListener { _, event -> dispatchTouch(event) }
+        surfaceView.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
+            if (!hasFocus) cancelActivePointers("window focus lost")
+        }
         textInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -143,23 +155,91 @@ class SonoraBridge(
         }
     }
 
-    private fun dispatchTouch(event: MotionEvent): Boolean {
-        Log.i("SonoraIME", "touch action=${event.actionMasked} x=${event.x} y=${event.y}")
-        val index = event.actionIndex
-        val phase = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 0
-            MotionEvent.ACTION_MOVE -> 1
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 2
-            MotionEvent.ACTION_CANCEL -> 3
-            else -> return true
+    /** End every tracked pointer as cancelled; see [activePointers]. */
+    private fun cancelActivePointers(reason: String) {
+        if (activePointers.isEmpty()) return
+        Log.i("SonoraIME", "touch cancel-all ($reason): ${activePointers.keys}")
+        for ((id, pos) in activePointers) {
+            nativeTouch(id.toLong(), 3, pos.first, pos.second, 0f)
         }
-        nativeTouch(
-            event.getPointerId(index).toLong(),
-            phase,
-            event.getX(index),
-            event.getY(index),
-            event.getPressure(index),
-        )
+        activePointers.clear()
+    }
+
+    private fun dispatchTouch(event: MotionEvent): Boolean {
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // A fresh primary down while pointers are still tracked
+                // means their UP/CANCEL never arrived. Cancel them first,
+                // or GPUI's recognizer stays non-idle and drops this tap.
+                cancelActivePointers("stale pointer before DOWN")
+                val id = event.getPointerId(index)
+                activePointers[id] = event.getX(index) to event.getY(index)
+                Log.i(
+                    "SonoraIME",
+                    "touch down id=$id tool=${event.getToolType(index)} " +
+                        "x=${event.getX(index)} y=${event.getY(index)}",
+                )
+                nativeTouch(
+                    id.toLong(), 0, event.getX(index), event.getY(index),
+                    event.getPressure(index),
+                )
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val id = event.getPointerId(index)
+                activePointers[id] = event.getX(index) to event.getY(index)
+                nativeTouch(
+                    id.toLong(), 0, event.getX(index), event.getY(index),
+                    event.getPressure(index),
+                )
+            }
+            MotionEvent.ACTION_MOVE -> {
+                // Every pointer, not just actionIndex (which is 0 for MOVE).
+                // No per-move logging: a laser pointer emits moves at panel
+                // refresh rate and Log.i here is pure jank.
+                for (i in 0 until event.pointerCount) {
+                    val id = event.getPointerId(i)
+                    if (id !in activePointers) continue
+                    activePointers[id] = event.getX(i) to event.getY(i)
+                    nativeTouch(
+                        id.toLong(), 1, event.getX(i), event.getY(i),
+                        event.getPressure(i),
+                    )
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val id = event.getPointerId(index)
+                if (activePointers.remove(id) != null) {
+                    nativeTouch(
+                        id.toLong(), 2, event.getX(index), event.getY(index),
+                        event.getPressure(index),
+                    )
+                } else if (activePointers.isNotEmpty()) {
+                    // UP for an untracked id while a pointer is down: end
+                    // the tracked one at this position rather than leaving
+                    // the recognizer wedged.
+                    val stale = activePointers.keys.first()
+                    activePointers.remove(stale)
+                    Log.i("SonoraIME", "touch up id mismatch: up=$id ending=$stale")
+                    nativeTouch(
+                        stale.toLong(), 2, event.getX(index), event.getY(index), 0f,
+                    )
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    // Primary up ends the gesture; anything left is stale.
+                    cancelActivePointers("leftover after UP")
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
+                cancelActivePointers("action=${event.actionMasked}")
+            }
+            else -> {
+                // Hover enter/move/exit, scroll, button press: a Quest laser
+                // reports hover continuously, but GPUI touch has no hover
+                // phase and the trigger itself arrives as DOWN/UP. Swallow
+                // quietly instead of logging every sample.
+            }
+        }
         return true
     }
 

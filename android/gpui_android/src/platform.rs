@@ -20,15 +20,36 @@ use std::sync::Arc;
 use gpui::{Action, Keymap};
 use gpui::{
     AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
-    ForegroundExecutor, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
-    OperatingSystem, PlatformGestures, PlatformInfo, PlatformKeyboardLayout, PlatformTarget,
-    PlatformTextSystem, ThermalState, WindowAppearance,
-    WindowParams,
+    ForegroundExecutor, GestureTuning, Menu, MenuItem, OperatingSystem, PathPromptOptions,
+    Platform, PlatformDisplay, PlatformGestures, PlatformInfo, PlatformKeyboardLayout,
+    PlatformTarget, PlatformTextSystem, ThermalState, WindowAppearance, WindowParams, px,
 };
 
 use crate::display::AndroidDisplay;
 use crate::executor::{self, AndroidExecutors};
 use crate::text_system::AndroidTextSystem;
+
+/// Gesture feel for Android panels and phones.
+///
+/// The default 8px touch slop is tuned for a fingertip resting on glass.
+/// A Quest laser pointer is a hand-held ray: squeezing the trigger moves
+/// the hit point by well over 8 logical px on a panel a few metres away,
+/// so ordinary taps kept resolving into pans and the click was dropped.
+/// 24px keeps a jittery trigger pull a tap, while an intentional list
+/// drag still pans — the recognizer carries the full accumulated travel
+/// into the first scroll step, so nothing is lost, it just starts later.
+/// Claimed touch drags (scrubbers) bypass the slop entirely.
+struct AndroidGestures;
+
+impl PlatformGestures for AndroidGestures {
+    fn tuning(&self) -> GestureTuning {
+        GestureTuning {
+            touch_slop: px(24.),
+            multi_tap_slop: px(32.),
+            ..GestureTuning::default()
+        }
+    }
+}
 
 struct AndroidKeyboardLayout;
 
@@ -318,10 +339,11 @@ impl Platform for AndroidPlatform {
     }
 
     fn gestures(&self) -> Option<Rc<dyn PlatformGestures>> {
-        // None: GPUI's built-in recognizer handles TouchEvents itself. Only override this to
-        // hand gestures to the OS instead (e.g. system back-swipe), which we do not want:
-        // Sonora's back navigation is its own action stack.
-        None
+        // GPUI's built-in recognizer still handles TouchEvents itself; this
+        // only supplies Android/Quest feel constants (see AndroidGestures).
+        // Native recognizers stay off: Sonora's back navigation is its own
+        // action stack, not the OS back-swipe.
+        Some(Rc::new(AndroidGestures))
     }
 
     // ---- 8. menus (desktop vocabulary, all no-ops) ----------------------------
