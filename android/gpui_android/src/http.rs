@@ -26,7 +26,10 @@ impl AndroidHttpClient {
                 .enable_all()
                 .build()?,
         );
-        let client = reqwest13::Client::builder()
+        // Artwork is dozens of handshakes at library load; reqwest's default Android
+        // verifier parses a CRL in the Java heap per handshake and GC-thrashes the app.
+        // Share music's webpki-roots setup instead.
+        let client = music::tls::preconfigure(reqwest13::Client::builder())
             .user_agent("sonora")
             .timeout(Duration::from_secs(30))
             .build()?;

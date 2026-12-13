@@ -343,8 +343,51 @@ async fn response_bytes(response: Response) -> Result<Bytes> {
     Ok(body.into())
 }
 
+/// On Android reqwest's default verifier is the platform one, which runs in the Java heap
+/// and downloads and parses a CRL per handshake; under catalogue load that churns hundreds
+/// of megabytes of Java allocations and GC-thrashes the app. Verify against the bundled
+/// Mozilla roots in Rust instead, as `music::tls` does for its clients.
+#[cfg(target_os = "android")]
+fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    use std::sync::{Arc, LazyLock};
+
+    static CONFIG: LazyLock<Option<rustls::ClientConfig>> = LazyLock::new(|| {
+        initialize_tls();
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .inspect_err(|error| log::warn!("tls: cannot build webpki verifier: {error}"))
+        .ok()?;
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .ok()?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Some(config)
+    });
+    match CONFIG.as_ref() {
+        Some(config) => builder.use_preconfigured_tls(config.clone()),
+        None => builder,
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn preconfigure(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    builder
+}
+
 fn api_client() -> reqwest::ClientBuilder {
-    Client::builder()
+    preconfigure(Client::builder())
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(API_TIMEOUT)
@@ -374,7 +417,7 @@ pub fn media_client() -> Result<&'static Client> {
     initialize_tls();
     MEDIA
         .get_or_init(|| {
-            Client::builder()
+            preconfigure(Client::builder())
                 .https_only(true)
                 .connect_timeout(Duration::from_secs(5))
                 .read_timeout(Duration::from_secs(8))
