@@ -92,6 +92,7 @@ pub fn run() {
     // Sign-in pages (Spotify/Tidal/scrobble/Jellyfin) open through the
     // in-process Kotlin bridge; `am` subprocesses are denied on Horizon OS.
     music::set_browser_opener(crate::java::open_url);
+    music::set_app_returner(crate::java::bring_to_front);
 
     if is_running() {
         // A second Activity was created before the old one was destroyed (a quick

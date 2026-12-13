@@ -305,6 +305,22 @@ class SonoraBridge(
         }
     }
 
+    /** Returns from the browser after a sign-in redirect: front the existing task. */
+    fun bringToFront() {
+        try {
+            SignInService.stop(context)
+            val intent = Intent(context, MainActivity::class.java)
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Log.w("SonoraBridge", "bringToFront failed: $e")
+        }
+    }
+
     fun setClipboard(text: String) {
         try {
             val clipboard =

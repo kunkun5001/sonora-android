@@ -1293,6 +1293,23 @@ pub fn set_browser_opener(opener: fn(&str)) {
     let _ = BROWSER_OPENER.set(opener);
 }
 
+static APP_RETURNER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Registers the platform hook that brings the app back to the front after a
+/// browser sign-in redirect lands. Called once at startup on Android.
+pub fn set_app_returner(returner: fn()) {
+    let _ = APP_RETURNER.set(returner);
+}
+
+/// Brings the app to the front after a browser sign-in finishes, so the user
+/// does not have to switch back from the browser's blank redirect page by hand.
+pub fn return_to_app() {
+    #[cfg(target_os = "android")]
+    if let Some(returner) = APP_RETURNER.get() {
+        returner();
+    }
+}
+
 /// Opens a sign-in page in the system browser.
 pub fn open_browser(url: &str) {
     #[cfg(target_os = "android")]

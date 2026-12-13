@@ -245,6 +245,11 @@ fn bridge_string_arg(method: &str, value: &str) {
     });
 }
 
+/// Bring the main Activity back to the front after a browser sign-in.
+pub fn bring_to_front() {
+    call_bridge("bringToFront");
+}
+
 /// Open a URL in the system browser (ACTION_VIEW intent).
 pub fn open_url(url: &str) {
     bridge_string_arg("openUrl", url);

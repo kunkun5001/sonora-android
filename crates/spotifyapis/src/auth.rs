@@ -350,13 +350,27 @@ impl OAuth {
                 Ok(response) => Self::save_login(&login, client_id, response).await,
                 Err(error) => Err(error),
             };
-            let (status, body) = if result.is_ok() {
+            let (status, message) = if result.is_ok() {
                 ("200 OK", success_message)
             } else {
                 ("400 Bad Request", "")
             };
+            // A small page instead of a blank one, for browsers that stay in front:
+            // it says sign-in finished and tries to close itself. On Android the app
+            // also brings itself forward, so this is only a fallback.
+            let escaped = message
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let body = format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\">\
+                 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+                 </head><body style=\"font-family:sans-serif;background:#111;color:#eee;\
+                 display:flex;align-items:center;justify-content:center;height:100vh;margin:0\">\
+                 <p>{escaped}</p><script>setTimeout(()=>window.close(),500)</script></body></html>"
+            );
             let response = format!(
-                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
             let _ =

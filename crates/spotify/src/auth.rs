@@ -65,7 +65,10 @@ impl Account {
             );
             (cached.generation, login)
         };
-        let oauth = login.await.map_err(sign_in_error)?;
+        let result = login.await;
+        // The redirect page in the browser is a dead end; come back to the app.
+        music::return_to_app();
+        let oauth = result.map_err(sign_in_error)?;
         let mut cached = self.cached.lock().unwrap();
         if before != cached.generation || !oauth.has_current_grant() {
             return Err(SignInFailure(SignInProblem::Cancelled).into());
