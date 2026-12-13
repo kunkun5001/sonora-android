@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Div, DragMoveEvent, ElementId, Empty, Hsla, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, Render, SharedString, Stateful, StyleRefinement, Window, canvas,
-    div, px, relative,
+    App, Bounds, DispatchPhase, Div, DragMoveEvent, ElementId, Empty, Hsla, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful, StyleRefinement,
+    TouchDragEvent, TouchPhase, Window, canvas, div, px, relative,
 };
 
 const TRACK: f32 = 0.5;
@@ -523,6 +523,56 @@ impl RenderOnce for Scrubber {
                 ),
         };
 
+        // Touch does not become mouse drags: the gesture recognizer turns an
+        // unclaimed touch into a pan (scroll) and only synthesizes a tap at
+        // release, so a finger drag on the track barely moved the value and
+        // then jumped to the release point. Claim the touch drag when it
+        // starts on the track and feed every phase through the same handlers
+        // the mouse path uses, so the value follows the finger linearly.
+        let touch_bounds = bounds.clone();
+        let touch_state = state.clone();
+        let touch_move = on_move.clone();
+        let touch_release = on_release.clone();
+        let paint_touch = move |_: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            if !enabled {
+                return;
+            }
+            let bounds = touch_bounds.clone();
+            let state = touch_state.clone();
+            let on_move = touch_move.clone();
+            let on_release = touch_release.clone();
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                if event.phase == TouchPhase::Started
+                    && !bounds.get().contains(&event.start_position)
+                {
+                    return;
+                }
+                window.prevent_default();
+                match event.phase {
+                    TouchPhase::Started | TouchPhase::Moved => {
+                        if let Some(handler) = on_move.as_ref() {
+                            handler(&at(&state, event.position), window, cx);
+                        }
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        if let Some(handler) = on_release.as_ref() {
+                            handler(
+                                &MouseUpEvent {
+                                    position: event.position,
+                                    ..Default::default()
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            });
+        };
+
         let mut scrubber = base
             .role(gpui::accesskit::Role::Slider)
             .aria_numeric_value(f64::from(fraction))
@@ -555,7 +605,7 @@ impl RenderOnce for Scrubber {
                 },
             )
             .child(
-                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                canvas(move |b, _, _| bounds.set(b), paint_touch)
                     .absolute()
                     .size_full(),
             )
