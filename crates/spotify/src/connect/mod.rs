@@ -85,6 +85,9 @@ const TRANSIENT_PUT_RETRIES: u8 = 3;
 const STATE_REFRESH: Duration = Duration::from_secs(30);
 /// Attempts for one transfer request before the failure is surfaced.
 const TRANSFER_ATTEMPTS: u8 = 3;
+/// Taken off a transferred position's extrapolated gap, so clock alignment
+/// error does not land playback ahead of where the sender stopped.
+const TRANSFER_BUFFER_MS: i64 = 500;
 
 /// Starts the worker, idle until device discovery is enabled.
 pub fn open(session: Session) -> Connect {
@@ -359,7 +362,10 @@ impl Worker {
             while !blocked && attempt < TRANSFER_ATTEMPTS {
                 attempt += 1;
                 self.put(PutStateReason::PlayerStateChanged).await;
-                if self.confirmed_transfer_state.is_some() {
+                // One publish refreshes the state the target starts from, so
+                // with an earlier confirmation on record there is nothing to
+                // wait for; only a never-confirmed state retries.
+                if self.confirmed_transfer_state.is_some() || had_confirmed {
                     break;
                 }
                 if attempt < TRANSFER_ATTEMPTS {
@@ -2136,11 +2142,16 @@ fn started_by_transfer(state: TransferState, now: i64, remote: Option<&Snapshot>
         |position| {
             // The sender only republishes on changes, so its timestamp can be minutes
             // old; extrapolate the whole gap (bounded by the track length below) rather
-            // than resuming where the song was a minute ago.
+            // than resuming where the song was a minute ago. A small buffer comes off
+            // the gap: both clocks are aligned to Spotify's through a network round
+            // trip, and the sender stops when the transfer starts, so the full gap
+            // lands audibly ahead of where it stopped.
             let elapsed = playback
                 .timestamp_ms
                 .filter(|_| playing)
-                .map_or(0, |stamp| now.saturating_sub(stamp).clamp(0, 6 * 60 * 60 * 1000));
+                .map_or(0, |stamp| {
+                    (now.saturating_sub(stamp) - TRANSFER_BUFFER_MS).clamp(0, 6 * 60 * 60 * 1000)
+                });
             let at = Duration::from_millis(position.max(0) as u64 + elapsed as u64);
             match snapshot.duration.is_zero() {
                 true => at,
