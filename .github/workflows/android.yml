@@ -121,10 +121,22 @@ jobs:
             -o crates/gpui_android/android/app/src/main/jniLibs \
             build -p gpui_android --features sonora --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
 
-      - name: Assemble APK (debug-signed, targetSdk 32 for Quest/Horizon OS)
+      - name: Assemble APK (fixed key if secrets set, else debug-signed; targetSdk 32)
         working-directory: gpui/crates/gpui_android/android
+        env:
+          SONORA_KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 }}
+          SONORA_KEYSTORE_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD }}
+          SONORA_KEY_ALIAS: ${{ secrets.SONORA_KEY_ALIAS }}
+          SONORA_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD }}
         run: |
           set -o pipefail
+          if [ -n "$SONORA_KEYSTORE_BASE64" ]; then
+            echo "$SONORA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.p12"
+            export SONORA_KEYSTORE_PATH="$RUNNER_TEMP/sonora-release.p12"
+            echo "signing with the fixed Sonora key"
+          else
+            echo "no SONORA_KEYSTORE_BASE64 secret; falling back to debug signing"
+          fi
           sed -i 's/targetSdk = 35/targetSdk = 32/' app/build.gradle.kts
           curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.10.0/gradle/wrapper/gradle-wrapper.jar
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
