@@ -1810,11 +1810,19 @@ impl Devices {
         else {
             return;
         };
-        log::debug!(
-            "connect: reporting {} at {:?} because of the {reason}",
-            now.track.as_ref().map_or("", |track| &track.id),
-            now.position
-        );
+        match now.track.as_ref().and_then(|track| track.local.as_ref()) {
+            Some(local) => log::info!(
+                "connect: reporting local track {:?} at {:?} because of the {reason} (fetch {})",
+                local.title,
+                now.position,
+                local.url.is_some()
+            ),
+            None => log::debug!(
+                "connect: reporting {} at {:?} because of the {reason}",
+                now.track.as_ref().map_or("", |track| &track.id),
+                now.position
+            ),
+        }
         self.sent = Some(now.clone());
         link.send(Request::Publish(Some(now)));
         cx.notify();
@@ -2077,9 +2085,9 @@ async fn load(
             None => {
                 anyhow::ensure!(
                     start.track.is_some()
-                        && resolved
-                            .get(start.previous.len())
-                            .is_some_and(Option::is_some),
+                        && resolved.get(start.previous.len()).is_some_and(|held| {
+                            held.as_ref().is_some_and(|track| track.id.is_some())
+                        }),
                     "cannot load the transferred current track"
                 );
                 let index = resolved.iter().take(start.previous.len()).flatten().count();
@@ -2096,7 +2104,10 @@ async fn load(
             .by_ref()
             .take(start.previous.len())
             .zip(&start.previous)
-            .filter_map(|(track, listed)| Some((track?, listed.clone())))
+            .filter_map(|(track, listed)| {
+                let track = track.filter(|track| track.id.is_some())?;
+                Some((track, listed.clone()))
+            })
             .collect();
         // The current song has its own slot in the resolver, outside history and upcoming.
         if start.track.is_some() {
@@ -2104,14 +2115,16 @@ async fn load(
         }
         let next = resolved
             .zip(&start.upcoming)
-            .filter_map(|(track, listed)| Some((track?, listed.clone())))
+            .filter_map(|(track, listed)| {
+                let track = track.filter(|track| track.id.is_some())?;
+                Some((track, listed.clone()))
+            })
             .collect();
         (past, start.track.clone(), next)
     });
 
     Ok((tracks, index, origin, window, gaps))
 }
-
 
 /// Fills in the download address of every local file a snapshot names, starting the LAN
 /// server behind them. The addresses are stable while the same files are published, so
@@ -2148,9 +2161,18 @@ async fn resolve_local(
     local: Option<&dyn MusicApi>,
     known: &mut HashMap<String, Track>,
 ) {
+    // A remote local file is listed for display as a placeholder track with no id of its
+    // own, and that placeholder reaches `known` through `known_tracks`. It names the song
+    // but cannot play it, so it must not count as resolved: only a known track that
+    // carries an id (this device's own copy, or a downloaded handoff) does.
+    let mut seen = HashSet::new();
     let wanted: Vec<_> = start
         .tracks()
-        .filter(|track| track.local.is_some() && !known.contains_key(&track.id))
+        .filter(|track| {
+            track.local.is_some()
+                && seen.insert(track.id.clone())
+                && known.get(&track.id).is_none_or(|held| held.id.is_none())
+        })
         .cloned()
         .collect();
     if wanted.is_empty() {
@@ -2164,8 +2186,21 @@ async fn resolve_local(
         let Some(handoff) = &queued.local else {
             continue;
         };
-        let track = match library.iter().find(|track| matches_local(track, handoff)) {
-            Some(track) => Some(track.clone()),
+        log::info!(
+            "connect: taking over local track {:?} (library {} tracks, fetch {})",
+            handoff.title,
+            library.len(),
+            handoff.url.is_some()
+        );
+        let own = library.iter().find(|track| matches_local(track, handoff));
+        let track = match own {
+            Some(track) => {
+                log::info!(
+                    "connect: local track {:?} matched this library",
+                    handoff.title
+                );
+                Some(track.clone())
+            }
             None => fetch_local(handoff).await,
         };
         match track {
@@ -2187,14 +2222,24 @@ fn matches_local(track: &Track, handoff: &music::connect::LocalHandoff) -> bool 
     same(&track.name, &handoff.title)
         && (handoff.artist.is_empty() || same(&track.artists, &handoff.artist))
         && (handoff.duration_ms == 0
-            || track.duration.as_millis().abs_diff(handoff.duration_ms as u128) <= 2000)
+            || track
+                .duration
+                .as_millis()
+                .abs_diff(handoff.duration_ms as u128)
+                <= 2000)
 }
 
 /// Downloads a handed-over file from the sender into the cache and names it as a track.
 /// Only a private-network address is fetched: the URL arrives through Connect metadata,
 /// so it must never point this app at the open internet.
 async fn fetch_local(handoff: &music::connect::LocalHandoff) -> Option<Track> {
-    let url = handoff.url.as_deref()?;
+    let Some(url) = handoff.url.as_deref() else {
+        log::warn!(
+            "connect: local track {:?} arrived without a fetch address",
+            handoff.title
+        );
+        return None;
+    };
     let parsed = reqwest::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
     let address: std::net::IpAddr = host.parse().ok()?;
@@ -2213,7 +2258,13 @@ async fn fetch_local(handoff: &music::connect::LocalHandoff) -> Option<Track> {
         false => handoff
             .file_name
             .chars()
-            .map(|c| if c.is_alphanumeric() || ".-_ ".contains(c) { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || ".-_ ".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect(),
     };
     use std::collections::hash_map::DefaultHasher;
@@ -2225,13 +2276,26 @@ async fn fetch_local(handoff: &music::connect::LocalHandoff) -> Option<Track> {
     let path = dir.join(format!("{:016x}-{name}", hasher.finish()));
     let held = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     if held == 0 || (handoff.size > 0 && held != handoff.size) {
-        let response = reqwest::get(url).await.ok()?.error_for_status().ok()?;
+        log::info!(
+            "connect: fetching local track {:?} from the sender",
+            handoff.title
+        );
+        let response = match reqwest::get(url).await.and_then(|r| r.error_for_status()) {
+            Ok(response) => response,
+            Err(error) => {
+                log::warn!("connect: local handoff fetch failed: {error}");
+                return None;
+            }
+        };
         let bytes = response.bytes().await.ok()?;
         if bytes.is_empty() || bytes.len() > 512 * 1024 * 1024 {
             return None;
         }
         if handoff.size > 0 && bytes.len() as u64 != handoff.size {
-            log::warn!("connect: local handoff size mismatch for {:?}", handoff.title);
+            log::warn!(
+                "connect: local handoff size mismatch for {:?}",
+                handoff.title
+            );
             return None;
         }
         let staging = path.with_extension("part");
@@ -2259,9 +2323,7 @@ async fn resolve_queue(
     let mut requested = HashSet::new();
     let missing: Vec<_> = ids
         .iter()
-        .filter(|id| {
-            !id.starts_with("local:") && !known.contains_key(*id) && requested.insert(*id)
-        })
+        .filter(|id| !id.starts_with("local:") && !known.contains_key(*id) && requested.insert(*id))
         .cloned()
         .collect();
     if !missing.is_empty() {

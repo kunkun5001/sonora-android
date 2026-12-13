@@ -88,6 +88,33 @@ object SonoraFiles {
             else -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
+                // Some vendor pickers (Samsung's) hide files whose extension they do
+                // not map to a type, playlists above all, even under */*. Naming the
+                // playlist types alongside */* makes those files show up there too;
+                // the stock picker already showed everything.
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf(
+                        "*/*",
+                        "audio/x-mpegurl",
+                        "application/vnd.apple.mpegurl",
+                        "application/x-mpegurl",
+                        "audio/mpegurl",
+                        "application/octet-stream",
+                        "text/plain",
+                    )
+                )
+                // Playlists live with the music; start there instead of Recents,
+                // where an .m3u8 the media index never scanned does not appear.
+                if (Build.VERSION.SDK_INT >= 26) {
+                    putExtra(
+                        DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents",
+                            "primary:Music"
+                        )
+                    )
+                }
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
             }
         }

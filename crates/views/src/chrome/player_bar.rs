@@ -92,8 +92,14 @@ const ISLAND_MAX: f32 = 800.;
 /// The width of the line drawn along the top of a see-through bar, which takes no room.
 const EDGE: Pixels = px(1.);
 /// How tall the seek bar's hit area stands, in pads, as `ui::Scrubber` lays it out. Its line
-/// sits in the middle of it.
+/// sits in the middle of it. Touch gets a taller strip than a mouse.
+#[cfg(target_os = "android")]
+const SEEK_HIT: f32 = 5.;
+#[cfg(not(target_os = "android"))]
 const SEEK_HIT: f32 = 3.;
+/// The hit strip a mouse gets, in pads: the classic column is laid out to this, and a taller
+/// touch strip overlaps the room around it instead of pushing the transport up.
+const SEEK_HIT_MOUSE: f32 = 3.;
 /// How long the pointer rests on the slim seek line before the line opens.
 const SEEK_DWELL: Duration = Duration::from_millis(40);
 /// How long the spring that opens and shuts the seek line takes, with the cover and title fading
@@ -1030,7 +1036,14 @@ impl PlayerBar {
                             slim,
                         ))
                         .child(Self::slim_line(seek, cx)),
+                    // The column starts a pad below the bar's top, as on desktop, rather
+                    // than centring: a touch seek strip is taller than a mouse's, and
+                    // centring the taller column stood the transport against the bar's
+                    // top edge. The strip's extra height overlaps the gap over it, so
+                    // the seek line itself stays where desktop puts it.
                     None => column
+                        .h_full()
+                        .pt(theme.metrics.pad)
                         .gap_1()
                         .child(
                             div()
@@ -1040,7 +1053,12 @@ impl PlayerBar {
                                 .justify_center()
                                 .child(transport),
                         )
-                        .child(div().w_full().child(seek)),
+                        .child(
+                            div()
+                                .w_full()
+                                .mt(-theme.metrics.pad * (SEEK_HIT - SEEK_HIT_MOUSE) / 2.)
+                                .child(seek),
+                        ),
                 };
                 base.items_center()
                     .justify_center()
@@ -1181,7 +1199,9 @@ impl Render for PlayerBar {
                         .items_center()
                         .gap_3()
                         .child(self.artwork(window, cx))
-                        .child(Transport::new(&self.playback).compact(Self::compact_transport(window))),
+                        .child(
+                            Transport::new(&self.playback).compact(Self::compact_transport(window)),
+                        ),
                 )
                 .child(
                     div()
@@ -1239,7 +1259,9 @@ impl Render for PlayerBar {
                 let shown = self.playback.read(cx).shown_track(cx);
                 base.items_center()
                     .gap(rems(MINIMAL_GAP))
-                    .child(div().flex_none().child(Transport::new(&self.playback).compact(Self::compact_transport(window))))
+                    .child(div().flex_none().child(
+                        Transport::new(&self.playback).compact(Self::compact_transport(window)),
+                    ))
                     .child(
                         // The seek bar runs under the cover and the title both. Opening
                         // it fades them out and puts its clocks in their place.
@@ -1295,7 +1317,9 @@ impl Render for PlayerBar {
                     transport: div()
                         .flex()
                         .items_center()
-                        .child(Transport::new(&self.playback).compact(Self::compact_transport(window)))
+                        .child(
+                            Transport::new(&self.playback).compact(Self::compact_transport(window)),
+                        )
                         .into_any_element(),
                     seek: seek.into_any_element(),
                     tools: Some(buttons.into_any_element()),
