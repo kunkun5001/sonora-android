@@ -44,8 +44,7 @@ pub enum Naming {
 }
 
 /// A local file handed to another Sonora: what it is, so the receiver can match its own
-/// library, and where to fetch it from the sender when it has no copy. `path` is the
-/// sender's own file and never crosses the wire.
+/// library by title, artist and duration. The file itself is never transferred.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalHandoff {
     pub title: String,
@@ -54,9 +53,6 @@ pub struct LocalHandoff {
     pub duration_ms: u64,
     pub file_name: String,
     pub size: u64,
-    /// The sender's LAN download address for this file, token included, while it serves it.
-    pub url: Option<String>,
-    pub path: Option<std::path::PathBuf>,
 }
 
 impl LocalHandoff {

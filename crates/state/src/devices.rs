@@ -1802,7 +1802,7 @@ impl Devices {
             }
             return;
         };
-        let now = Arc::new(shared_locally((*now).clone()));
+        let now = now;
         let Some(reason) = self
             .sent
             .as_ref()
@@ -1812,10 +1812,9 @@ impl Devices {
         };
         match now.track.as_ref().and_then(|track| track.local.as_ref()) {
             Some(local) => log::info!(
-                "connect: reporting local track {:?} at {:?} because of the {reason} (fetch {})",
+                "connect: reporting local track {:?} at {:?} because of the {reason}",
                 local.title,
-                now.position,
-                local.url.is_some()
+                now.position
             ),
             None => log::debug!(
                 "connect: reporting {} at {:?} because of the {reason}",
@@ -1883,7 +1882,7 @@ impl Devices {
             return None;
         }
         // A station plays only here. A local file is published like any song, with what
-        // another Sonora needs to match or fetch it, so playback can move to it.
+        // another Sonora needs to match it, so playback can move to it.
         let station = id.is_station();
         let playing = playback.wants_playing();
         if playing && !self.claimed {
@@ -2126,36 +2125,9 @@ async fn load(
     Ok((tracks, index, origin, window, gaps))
 }
 
-/// Fills in the download address of every local file a snapshot names, starting the LAN
-/// server behind them. The addresses are stable while the same files are published, so
-/// this does not itself count as a change worth reporting.
-fn shared_locally(mut snapshot: Snapshot) -> Snapshot {
-    let paths: Vec<_> = snapshot
-        .tracks()
-        .filter_map(|track| track.local.as_ref()?.path.clone())
-        .collect();
-    if paths.is_empty() {
-        return snapshot;
-    }
-    let urls = music::local_share::serve(&paths);
-    for track in snapshot
-        .track
-        .iter_mut()
-        .chain(&mut snapshot.previous)
-        .chain(&mut snapshot.upcoming)
-    {
-        if let Some(local) = &mut track.local
-            && let Some(path) = &local.path
-        {
-            local.url = urls.get(path).cloned();
-        }
-    }
-    snapshot
-}
-
-/// Resolves the local files a start names into tracks this device can play: its own copy
-/// when the library holds the song, otherwise the sender's file downloaded into the cache.
-/// What cannot be resolved stays a gap, as an unreadable provider song does.
+/// Resolves the local files a start names into tracks this device can play by matching
+/// its own library (title, artist, duration). No file is transferred: a song this device
+/// does not hold stays a gap, as an unreadable provider song does.
 async fn resolve_local(
     start: &Snapshot,
     local: Option<&dyn MusicApi>,
@@ -2164,7 +2136,7 @@ async fn resolve_local(
     // A remote local file is listed for display as a placeholder track with no id of its
     // own, and that placeholder reaches `known` through `known_tracks`. It names the song
     // but cannot play it, so it must not count as resolved: only a known track that
-    // carries an id (this device's own copy, or a downloaded handoff) does.
+    // carries an id (this device's own copy) does.
     let mut seen = HashSet::new();
     let wanted: Vec<_> = start
         .tracks()
@@ -2187,10 +2159,9 @@ async fn resolve_local(
             continue;
         };
         log::info!(
-            "connect: taking over local track {:?} (library {} tracks, fetch {})",
+            "connect: taking over local track {:?} (library {} tracks)",
             handoff.title,
-            library.len(),
-            handoff.url.is_some()
+            library.len()
         );
         let own = library.iter().find(|track| matches_local(track, handoff));
         let track = match own {
@@ -2201,14 +2172,14 @@ async fn resolve_local(
                 );
                 Some(track.clone())
             }
-            None => fetch_local(handoff).await,
+            None => None,
         };
         match track {
             Some(track) => {
                 known.insert(queued.id.clone(), track);
             }
             None => log::warn!(
-                "connect: cannot take over local track {:?} (no copy here, no fetch)",
+                "connect: cannot take over local track {:?} (no matching copy in this library)",
                 handoff.title
             ),
         }
@@ -2227,90 +2198,6 @@ fn matches_local(track: &Track, handoff: &music::connect::LocalHandoff) -> bool 
                 .as_millis()
                 .abs_diff(handoff.duration_ms as u128)
                 <= 2000)
-}
-
-/// Downloads a handed-over file from the sender into the cache and names it as a track.
-/// Only a private-network address is fetched: the URL arrives through Connect metadata,
-/// so it must never point this app at the open internet.
-async fn fetch_local(handoff: &music::connect::LocalHandoff) -> Option<Track> {
-    let Some(url) = handoff.url.as_deref() else {
-        log::warn!(
-            "connect: local track {:?} arrived without a fetch address",
-            handoff.title
-        );
-        return None;
-    };
-    let parsed = reqwest::Url::parse(url).ok()?;
-    let host = parsed.host_str()?;
-    let address: std::net::IpAddr = host.parse().ok()?;
-    let private = match address {
-        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
-    };
-    if parsed.scheme() != "http" || !private {
-        log::warn!("connect: refusing local handoff from {host}");
-        return None;
-    }
-    let dir = dirs::cache_dir()?.join("sonora").join("local-handoff");
-    std::fs::create_dir_all(&dir).ok()?;
-    let name = match handoff.file_name.is_empty() {
-        true => "track.mp3".to_owned(),
-        false => handoff
-            .file_name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || ".-_ ".contains(c) {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect(),
-    };
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = DefaultHasher::new();
-    handoff.title.hash(&mut hasher);
-    handoff.artist.hash(&mut hasher);
-    handoff.size.hash(&mut hasher);
-    let path = dir.join(format!("{:016x}-{name}", hasher.finish()));
-    let held = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-    if held == 0 || (handoff.size > 0 && held != handoff.size) {
-        log::info!(
-            "connect: fetching local track {:?} from the sender",
-            handoff.title
-        );
-        let response = match reqwest::get(url).await.and_then(|r| r.error_for_status()) {
-            Ok(response) => response,
-            Err(error) => {
-                log::warn!("connect: local handoff fetch failed: {error}");
-                return None;
-            }
-        };
-        let bytes = response.bytes().await.ok()?;
-        if bytes.is_empty() || bytes.len() > 512 * 1024 * 1024 {
-            return None;
-        }
-        if handoff.size > 0 && bytes.len() as u64 != handoff.size {
-            log::warn!(
-                "connect: local handoff size mismatch for {:?}",
-                handoff.title
-            );
-            return None;
-        }
-        let staging = path.with_extension("part");
-        std::fs::write(&staging, &bytes).ok()?;
-        std::fs::rename(&staging, &path).ok()?;
-    }
-    Some(Track {
-        id: Some(TrackId::Local(path)),
-        name: handoff.title.clone(),
-        playable: true,
-        artists: handoff.artist.as_str().into(),
-        album: handoff.album.as_str().into(),
-        duration: Duration::from_millis(handoff.duration_ms),
-        ..Default::default()
-    })
 }
 
 /// Fetches each missing song once, concurrently, then reconstructs the requested order.

@@ -1951,13 +1951,12 @@ fn track_id(uri: &str) -> Option<String> {
 }
 
 /// What a local file's published entry carries so another Sonora can take it over: the
-/// song's names for matching its own library, and the sender's LAN address for the file
-/// itself when it has no copy.
+/// song's names for matching its own library. The file itself is never transferred.
 fn local_metadata(track: &QueuedTrack) -> Vec<(String, String)> {
     let Some(local) = &track.local else {
         return Vec::new();
     };
-    let mut extra = vec![
+    vec![
         ("sonora_local".to_owned(), "1".to_owned()),
         ("sonora_title".to_owned(), local.title.clone()),
         ("sonora_artist".to_owned(), local.artist.clone()),
@@ -1968,11 +1967,7 @@ fn local_metadata(track: &QueuedTrack) -> Vec<(String, String)> {
         ),
         ("sonora_file_name".to_owned(), local.file_name.clone()),
         ("sonora_size".to_owned(), local.size.to_string()),
-    ];
-    if let Some(url) = &local.url {
-        extra.push(("sonora_url".to_owned(), url.clone()));
-    }
-    extra
+    ]
 }
 
 /// Reads a local handoff back from a published entry's metadata, falling back to what the
@@ -1994,7 +1989,6 @@ fn handoff_of(id: &str, metadata: &HashMap<String, String>) -> Option<LocalHando
     }
     handoff.file_name = get("sonora_file_name").unwrap_or_default();
     handoff.size = get("sonora_size").and_then(|v| v.parse().ok()).unwrap_or(0);
-    handoff.url = get("sonora_url");
     Some(handoff)
 }
 

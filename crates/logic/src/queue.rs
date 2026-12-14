@@ -1529,8 +1529,6 @@ fn connect_entry<O>(entry: &Entry<O>) -> Option<QueuedTrack> {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 size: std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
-                url: None,
-                path: Some(path.clone()),
             };
             (handoff.id(), Some(handoff))
         }
