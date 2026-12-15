@@ -1942,8 +1942,10 @@ impl Render for FullscreenView {
         // and the artist line keep their own edges. The band fades with the controls, so a
         // hidden set takes it along, and with the spectrum, so it lasts for as long as bars
         // still show under the controls. Below `Room::Wide` the bar keeps its cover and title in
-        // place while the controls sleep, so there the band stays under them.
-        let veiled = match narrow {
+        // place while the controls sleep, so there the band stays under them — except in
+        // portrait, where it fades with the controls the way the wide player's does, so the
+        // visualizer comes out sharp once the player is left alone.
+        let veiled = match narrow && !portrait(window) {
             true => 1.,
             false => 1. - hide,
         };
