@@ -135,6 +135,7 @@ impl Render for BottomTabs {
             })
             .child(
                 div()
+                    .id("portrait-tab-list")
                     .role(Role::TabList)
                     .flex()
                     .p_1()
