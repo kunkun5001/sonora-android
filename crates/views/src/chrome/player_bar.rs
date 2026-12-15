@@ -419,13 +419,13 @@ impl PlayerBar {
                 Self::cover_room(cx),
                 window,
             ))
-            .when(room, |this| this.child(self.details(cx)))
+            .when(room, |this| this.child(self.details(window, cx)))
     }
 
     /// The title and artist block beside the cover.
-    fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn details(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.playback.read(cx).shown_track(cx);
-        track_details(shown.as_ref(), &self.playback, false, Self::menu_at, cx)
+        track_details(shown.as_ref(), &self.playback, false, super::portrait(window), Self::menu_at, cx)
             .flex_1()
             .min_w_0()
     }
@@ -1223,6 +1223,7 @@ impl Render for PlayerBar {
                                 shown.as_ref(),
                                 &self.playback,
                                 true,
+                                false,
                                 Self::menu_at,
                                 cx,
                             )
@@ -1284,6 +1285,7 @@ impl Render for PlayerBar {
                                         shown.as_ref(),
                                         &self.playback,
                                         false,
+                                        super::portrait(window),
                                         Self::menu_at,
                                         cx,
                                     )

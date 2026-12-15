@@ -1065,7 +1065,7 @@ impl FullscreenView {
                 }));
         let cover = PlayerBar::tuck(cover, side, room, window);
         let details = PlayerBar::shows_track(window)
-            .then(|| track_details(track, &self.playback, false, Self::menu_at, cx));
+            .then(|| track_details(track, &self.playback, false, crate::chrome::portrait(window), Self::menu_at, cx));
         let sound = match PlayerBar::volume(window, cx) {
             Volume::Slider(width) => dozing(
                 volume_slider(

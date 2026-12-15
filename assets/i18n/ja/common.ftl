@@ -244,3 +244,4 @@ nav-return-top = 先頭に戻る
 
 # power
 wake-reason = 音楽を再生中
+nav-services = サービス

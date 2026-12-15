@@ -27,6 +27,7 @@ pub(crate) fn track_details<V: 'static>(
     track: Option<&music::Track>,
     playback: &Entity<Playback>,
     centered: bool,
+    heart_first: bool,
     open_menu: OpenMenu<V>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
@@ -123,8 +124,9 @@ pub(crate) fn track_details<V: 'static>(
             .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
             .gap_1()
             .when(recommended, |this| this.child(Sparkle::new()))
+            .when(heart_first, |this| this.child(actions.clone()))
             .child(title)
-            .child(actions),
+            .when(!heart_first, |this| this.child(actions)),
     };
     div()
         .flex()

@@ -16,7 +16,7 @@ use ui::{
 };
 
 use crate::chrome::{
-    AppNotice, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue,
+    AppNotice, BottomTabs, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue, portrait,
     TitleBarOptions, foot_fade, sheet_frame,
 };
 use crate::shells::Shell;
@@ -38,6 +38,7 @@ pub(crate) struct Workspace {
     settings: Entity<AppSettings>,
     sidebar_right: Entity<SidebarRight>,
     notice: Entity<AppNotice>,
+    bottom_tabs: Entity<BottomTabs>,
     swipe_cue: Entity<SwipeCue>,
     content: AnyView,
     /// A screen's own header, floated over the top of the page and outside its transition.
@@ -110,6 +111,7 @@ impl Workspace {
             settings,
             sidebar_right,
             notice: cx.new(AppNotice::new),
+            bottom_tabs: cx.new(BottomTabs::new),
             swipe_cue: cx.new(SwipeCue::new),
             content,
             header: None,
@@ -272,6 +274,7 @@ impl Shell for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let portrait = portrait(window);
         let reserved = self.sidebar_right.read(cx).reserved_width();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
@@ -287,6 +290,17 @@ impl Render for Workspace {
             .follow(right_target, right_slides, window, cx);
         let left_breadth = self.sidebar.read(cx).breadth();
         let right_breadth = self.sidebar_right.read(cx).breadth();
+        // Portrait phone: no sidebars beside the page; bottom tabs take over below.
+        let (left, right, left_target, right_target, overlay_width) = match portrait {
+            true => (
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+            ),
+            false => (left, right, left_target, right_target, overlay_width),
+        };
         // While a sidebar slides the page fills the sheet on every frame and is laid out again
         // at its width, as it is while the window is resized, so it never jumps or runs under a
         // sidebar.
@@ -296,10 +310,10 @@ impl Render for Workspace {
         self.sidebar_right
             .update(cx, |sidebar, cx| sidebar.linger(right > Pixels::ZERO, cx));
         Chrome::publish((left, left_target), (right, right_target), reserved, cx);
-        let covered = self.sidebar_right.read(cx).covers_content(window);
-        let overlay = self.sidebar.read(cx).overlays();
+        let covered = !portrait && self.sidebar_right.read(cx).covers_content(window);
+        let overlay = !portrait && self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
-        let floating = PlayerBar::floating(window, cx);
+        let floating = !portrait && PlayerBar::floating(window, cx);
         // A floating island has no bar to stop the page at, so it runs under it too.
         let underlap = self.settings.read(cx).player_bar_translucent() || floating;
         let bottom = match underlap {
@@ -516,7 +530,7 @@ impl Render for Workspace {
                                 .bg(theme.sidebar),
                         )
                     })
-                    .when(!overlay, |this| this.child(sidebar))
+                    .when(!overlay && !portrait, |this| this.child(sidebar))
                     .child(
                         div()
                             .relative()
@@ -608,12 +622,19 @@ impl Render for Workspace {
                             .child(self.swipe_cue.clone())
                             .child(sheet_frame(corners, edges, cx)),
                     )
-                    .child(sidebar_right)
+                    .when(!portrait, |this| this.child(sidebar_right))
                     .when(overlay, |this| this.child(self.sidebar.clone())),
             )
             .child(
                 div()
                     .relative()
+                    .when(portrait, |this| {
+                        this.mx_3()
+                            .mt_2()
+                            .rounded_3xl()
+                            .overflow_hidden()
+                            .shadow_lg()
+                    })
                     .map(|bar| match (island, underlap) {
                         (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
                         (None, true) => bar.absolute().left_0().right_0().bottom_0(),
@@ -628,6 +649,7 @@ impl Render for Workspace {
                             .island(),
                     ),
             )
+            .when(portrait, |this| this.child(self.bottom_tabs.clone()))
             // Deferred so the cards sit above the sidebars' resize grips. The root draws the
             // dialogs after the shell, so those still cover them.
             .child(deferred(self.notice.clone()))
