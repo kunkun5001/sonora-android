@@ -3,7 +3,7 @@ use gpui::{App, Context, Entity, Pixels, Render, StyleRefinement, Window, div, p
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{ActiveTheme as _, Entrance, MIN_CONTENT, Panel, Room, Side, Veiled as _};
 
-use crate::chrome::{Aside, Comments, Members};
+use crate::chrome::{Aside, Comments, Members, portrait};
 
 const MIN_WIDTH: Pixels = px(240.);
 const MAX_WIDTH: Pixels = px(560.);
@@ -104,8 +104,11 @@ impl SidebarRight {
         }
     }
 
+    /// Whether the sidebar can show at all. Portrait never shows it: the queue and
+    /// lyrics live behind the fullscreen player there, and a toggle that answers
+    /// nothing only misleads, so the title bar drops it too.
     pub(crate) fn available(window: &Window) -> bool {
-        !fills_content(window.viewport_size().width)
+        !portrait(window) && !fills_content(window.viewport_size().width)
     }
 
     pub(crate) fn covers_content(&self, _window: &Window) -> bool {

@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui::{Window, deferred, div};
 use input::WORKSPACE_CONTEXT;
+use router::{Destination, trail};
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, Listing, PageDown, PageUp, Remove,
@@ -275,7 +276,11 @@ impl Shell for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let portrait = portrait(window);
-        let reserved = self.sidebar_right.read(cx).reserved_width();
+        // Portrait shows no right sidebar, so it reserves nothing beside the page.
+        let reserved = match portrait {
+            true => Pixels::ZERO,
+            false => self.sidebar_right.read(cx).reserved_width(),
+        };
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
         let overlay_width = self.sidebar.read(cx).overlay_width();
@@ -315,13 +320,26 @@ impl Render for Workspace {
         let bar_height = PlayerBar::height(window, cx);
         let floating = !portrait && PlayerBar::floating(window, cx);
         // A floating island has no bar to stop the page at, so it runs under it too.
-        // Portrait never underlaps: the mini player stands in the flow over the bottom
-        // tabs, so nothing of it can slide under the tabs and answer their taps.
+        // Portrait never underlaps in the landscape sense: the mini player and the
+        // bottom tabs float over the page as one overlay, and the page pads its foot
+        // by their whole height (more while the library entry strip stands over the
+        // tabs) so its last item can still scroll clear of them.
         let underlap =
             !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
-        let bottom = match underlap {
-            true => bar_height,
-            false => Pixels::ZERO,
+        let library_strip = matches!(
+            trail(cx).read(cx).current(),
+            Destination::Library(_) | Destination::History
+        );
+        let bottom = match (portrait, underlap) {
+            (true, _) => {
+                bar_height
+                    + px(match library_strip {
+                        true => 158.,
+                        false => 92.,
+                    })
+            }
+            (false, true) => bar_height,
+            (false, false) => Pixels::ZERO,
         };
         Chrome::set_bottom(bottom, cx);
         // The sheet meets the window's edge wherever no chrome lies beside it, rounding into a
@@ -483,6 +501,35 @@ impl Render for Workspace {
                 .into_any_element(),
         };
 
+        // The player bar in its wrapper. In portrait the wrapper is a card clear of
+        // the window's edges, edged and shadowed, and the whole mini-plus-tabs stack
+        // floats over the page below instead of standing in the flow under it, so
+        // the page shows around it and it reads as floating.
+        let player_bar = div()
+            .relative()
+            .when(portrait, |this| {
+                this.mx_3()
+                    .rounded_3xl()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.muted_foreground.opacity(0.4))
+                    .shadow_lg()
+                    .occlude()
+            })
+            .map(|bar| match (island, underlap) {
+                (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
+                (None, true) => bar.absolute().left_0().right_0().bottom_0(),
+                (None, false) => bar,
+            })
+            // The bar draws alone as its clocks tick. The workspace reads nothing of its
+            // state but whether the pointer holds the island, which the bar announces.
+            .child(
+                self.player_bar
+                    .clone()
+                    .cached(StyleRefinement::default().w_full().h(bar_height))
+                    .island(),
+            );
+
         // The full height matters only where the root lays the workspace out cached, on its own,
         // and leaves it no flex line to grow in.
         div()
@@ -628,33 +675,21 @@ impl Render for Workspace {
                     .when(!portrait, |this| this.child(sidebar_right))
                     .when(overlay, |this| this.child(self.sidebar.clone())),
             )
-            .child(
-                div()
-                    .relative()
-                    .when(portrait, |this| {
-                        this.mx_3()
-                            .mt_2()
-                            .rounded_3xl()
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(theme.border)
-                            .shadow_lg()
-                    })
-                    .map(|bar| match (island, underlap) {
-                        (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
-                        (None, true) => bar.absolute().left_0().right_0().bottom_0(),
-                        (None, false) => bar,
-                    })
-                    // The bar draws alone as its clocks tick. The workspace reads nothing of its
-                    // state but whether the pointer holds the island, which the bar announces.
-                    .child(
-                        self.player_bar
-                            .clone()
-                            .cached(StyleRefinement::default().w_full().h(bar_height))
-                            .island(),
-                    ),
-            )
-            .when(portrait, |this| this.child(self.bottom_tabs.clone()))
+            .map(|this| match portrait {
+                // The mini player and the bottom tabs float over the page's foot.
+                true => this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .flex_col()
+                        .child(player_bar)
+                        .child(self.bottom_tabs.clone()),
+                ),
+                false => this.child(player_bar),
+            })
             // Deferred so the cards sit above the sidebars' resize grips. The root draws the
             // dialogs after the shell, so those still cover them.
             .child(deferred(self.notice.clone()))

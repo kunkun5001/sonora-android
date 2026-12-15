@@ -888,6 +888,7 @@ impl PlayerBar {
             .read(cx)
             .player_bar_translucent();
         let island = Self::floating(window, cx);
+        let portrait = super::portrait(window);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let radius = crate::chrome::window_radius(Sonora::global(cx).settings.read(cx), cx, window);
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
@@ -898,10 +899,13 @@ impl PlayerBar {
         base.when_some(radius.filter(|_| !island), |this, radius| {
             this.rounded_b(radius)
         })
+        // The portrait mini player is a floating card, so it takes the raised
+        // popover ground a step lighter than the page and the chrome around it,
+        // whatever the bar's translucency setting says in landscape.
         .when_else(
-            transparent,
+            transparent && !portrait,
             |this| this.bar_surface(cx).text_color(theme.popover_foreground),
-            |this| match island {
+            |this| match island || portrait {
                 true => this.bg(theme.popover).text_color(theme.popover_foreground),
                 false => this.bg(theme.sidebar),
             },
@@ -911,7 +915,7 @@ impl PlayerBar {
         // rather than a border, since gpui paints a border over children and it would cut through
         // the volume bubble that rises past the top of a compact bar. It takes no room, so the
         // bar's content sits where it does on an opaque bar.
-        .when(transparent && !island && !super::portrait(window), |this| {
+        .when(transparent && !island && !portrait, |this| {
             this.child(
                 div()
                     .absolute()
