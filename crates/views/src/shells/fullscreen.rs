@@ -27,7 +27,7 @@ use ui::{
 
 use crate::chrome::{
     Aside, BarParts, COVER_GAP, Footing, PerchMoved, PlayerBar, SessionsButton, TitleBarOptions,
-    Volume, jam, members,
+    Volume, jam, members, portrait,
 };
 use crate::shared::artist_links::ArtistLinks as _;
 use crate::shared::menus::{CardMenu, ItemMenu};
@@ -49,6 +49,10 @@ const COVER_TALL: f32 = 0.46;
 const COVER_WIDE: f32 = 0.34;
 const COVER_TALL_TIGHT: f32 = 0.6;
 const COVER_WIDE_TIGHT: f32 = 0.86;
+/// The portrait artwork tab's cover, sized the way the wide player's is rather
+/// than filling the panel: moderate and centred, with the title under it.
+const COVER_TALL_PORTRAIT: f32 = 0.4;
+const COVER_WIDE_PORTRAIT: f32 = 0.66;
 const COVER_TALL_REST: f32 = 0.56;
 const COVER_WIDE_REST: f32 = 0.4;
 const COVER_TALL_TIGHT_REST: f32 = 0.72;
@@ -1125,6 +1129,63 @@ impl FullscreenView {
             // The bar occludes the page, whose own listener would never hear the pointer here.
             .on_mouse_move(cx.listener(Self::hover))
             .on_click(|_, _, cx| cx.stop_propagation());
+        if portrait(window) && self.panel.is_none() {
+            // The portrait artwork tab: the title stands under the cover, so the
+            // bar holds only the seek bar over the centred transport, the sessions
+            // picker at its left end and the volume and leave button at its right,
+            // in the footprint the narrow bar already reserves. The pill floats
+            // over it where it always has.
+            let BarParts {
+                transport,
+                seek,
+                tools,
+                sound,
+                corner,
+                ..
+            } = parts;
+            return base
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap_2()
+                .w_full()
+                .h(PlayerBar::strip_height(window, cx))
+                .flex_none()
+                .px_5()
+                .py_2()
+                .child(seek)
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .child(transport)
+                        .children(tools.map(|tools| {
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(tools)
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(sound)
+                                .child(corner),
+                        ),
+                );
+        }
         // It stands on the player's own ground. The bar's top line takes no room, so nothing
         // here stands in for it and the controls inside stand where the bar has them.
         PlayerBar::arrange(base, parts, window, cx)
@@ -1662,6 +1723,11 @@ impl Render for FullscreenView {
         let viewport = window.viewport_size();
         let room = Room::of(viewport.width);
         let narrow = !room.fits(Room::Wide);
+        // The portrait artwork tab lays out like the wide player: a moderate
+        // centred cover with the title and artist centred under it, and the seek
+        // bar and transport in the bar along the foot. A panel over it keeps the
+        // narrow layout, and the pill floats where it always has either way.
+        let portrait_cover = portrait(window) && narrow && self.panel.is_none();
         let split = !narrow && self.panel.is_some();
         self.watch(window, cx);
         // The zone along the bottom is gone from `Room::Wide` up and never says the pointer left.
@@ -1685,25 +1751,33 @@ impl Render for FullscreenView {
             FullscreenControlsAutohide::AlwaysShown => 0.,
             FullscreenControlsAutohide::AlwaysHidden => 1.,
         };
-        let (tall, wide, ceiling, tall_rest, wide_rest, ceiling_rest) = match room.fits(Room::Wide)
-        {
-            true => (
-                COVER_TALL,
-                COVER_WIDE,
-                px(COVER_MAX),
-                COVER_TALL_REST,
-                COVER_WIDE_REST,
-                px(COVER_MAX_REST),
-            ),
-            false => (
-                COVER_TALL_TIGHT,
-                COVER_WIDE_TIGHT,
-                viewport.width,
-                COVER_TALL_TIGHT_REST,
-                COVER_WIDE_TIGHT,
-                viewport.width,
-            ),
-        };
+        let (tall, wide, ceiling, tall_rest, wide_rest, ceiling_rest) =
+            match (room.fits(Room::Wide), portrait_cover) {
+                (true, _) => (
+                    COVER_TALL,
+                    COVER_WIDE,
+                    px(COVER_MAX),
+                    COVER_TALL_REST,
+                    COVER_WIDE_REST,
+                    px(COVER_MAX_REST),
+                ),
+                (false, true) => (
+                    COVER_TALL_PORTRAIT,
+                    COVER_WIDE_PORTRAIT,
+                    viewport.width,
+                    COVER_TALL_PORTRAIT,
+                    COVER_WIDE_PORTRAIT,
+                    viewport.width,
+                ),
+                (false, false) => (
+                    COVER_TALL_TIGHT,
+                    COVER_WIDE_TIGHT,
+                    viewport.width,
+                    COVER_TALL_TIGHT_REST,
+                    COVER_WIDE_TIGHT,
+                    viewport.width,
+                ),
+            };
         // Everything the cover shares the column with, measured rather than guessed: the title
         // bar above it, the gap down to the meta line, the meta itself, the gap under it and
         // the page's bottom padding. Neither meta row sets a line height, so both stand at
@@ -1711,8 +1785,9 @@ impl Render for FullscreenView {
         // the column centres what it cannot fit and the top edge is what goes.
         let rem = window.rem_size();
         let line = |step: Text| phi().to_pixels(theme.text(step).into(), rem).round();
-        // Below `Room::Wide` the title lives in the bar along the bottom instead.
-        let meta = match narrow {
+        // Below `Room::Wide` the title lives in the bar along the bottom instead,
+        // except on the portrait artwork tab, where it stands under the cover.
+        let meta = match narrow && !portrait_cover {
             true => Pixels::ZERO,
             false => line(Text::Title) + rem * META_GAP + line(Text::Body),
         };
@@ -2032,8 +2107,9 @@ impl Render for FullscreenView {
                         // The title and artist travel with the cover when a panel
                         // comes or goes. Below `Room::Wide` the bar along the bottom carries
                         // them, and an empty line under the cover only marks where the
-                        // visualizer stops.
-                        .map(|this| match narrow {
+                        // visualizer stops. The portrait artwork tab carries them
+                        // under the cover like the wide player.
+                        .map(|this| match narrow && !portrait_cover {
                             false => this.child(lifted(
                                 Flight::new("fullscreen-meta", self.meta(hide, lift, cx))
                                     .unscaled()

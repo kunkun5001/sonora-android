@@ -16,7 +16,7 @@ use ui::{
     SubmenuState,
 };
 
-use crate::chrome::SidebarRight;
+use crate::chrome::{SidebarRight, portrait};
 use crate::chrome::downloads::DownloadsButton;
 use crate::chrome::panels;
 use crate::shared::cells;
@@ -248,11 +248,15 @@ impl TitleBar {
     fn menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Popup> {
         let position = self.context_menu?;
         let mut items = Vec::new();
-        items.push(
-            MenuItem::new("toolbar-sidebar", t!("toolbar-sidebar"))
-                .checked(self.options.sidebar_open)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(TitleBarEvent::ToggleSidebar))),
-        );
+        // Portrait has no left sidebar to show, so its toggle leaves the menu too,
+        // the way the right sidebar's does below.
+        if !portrait(window) {
+            items.push(
+                MenuItem::new("toolbar-sidebar", t!("toolbar-sidebar"))
+                    .checked(self.options.sidebar_open)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TitleBarEvent::ToggleSidebar))),
+            );
+        }
         if let Some(open) = self
             .options
             .sidebar_right
@@ -505,6 +509,9 @@ impl Render for TitleBar {
         let theme = cx.theme();
         let height = ui::snapped(theme.metrics.title_bar, window);
         let navigation = self.options.navigation;
+        // Portrait swaps the left sidebar for bottom tabs, so its expand toggle
+        // goes the way the right sidebar's already does there.
+        let portrait = portrait(window);
         let sidebar_right = self
             .options
             .sidebar_right
@@ -609,7 +616,7 @@ impl Render for TitleBar {
                     .when(leading, |this| {
                         this.child(window_controls(true, traffic_light))
                     })
-                    .when(navigation, |this| this.child(self.toggle(cx))),
+                    .when(navigation && !portrait, |this| this.child(self.toggle(cx))),
             )
             .child(
                 div()

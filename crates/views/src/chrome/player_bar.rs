@@ -733,12 +733,12 @@ impl PlayerBar {
     /// island's pill with the clear space around it while the bar floats, and the bar's own
     /// height otherwise.
     pub(crate) fn height(window: &Window, cx: &gpui::App) -> Pixels {
-        // The portrait mini player always stands two rows tall, at any width, so the
-        // workspace reserves the stacked height for it even where the bar's own width
-        // rules would lay it out in one row.
+        // The portrait mini player always stands one row tall, at any width, so the
+        // workspace reserves that height for it even where the bar's own width
+        // rules would stack it into two.
         if super::portrait(window) {
             let theme = *cx.theme();
-            return ui::snapped(theme.metrics.player_bar + theme.metrics.pad * 3., window);
+            return ui::snapped(theme.metrics.row + theme.metrics.pad * 2., window);
         }
         match Self::floating(window, cx) {
             true => ui::snapped(Self::slim_height(cx) + Self::clear(cx) * 2., window),
@@ -899,11 +899,11 @@ impl PlayerBar {
         base.when_some(radius.filter(|_| !island), |this, radius| {
             this.rounded_b(radius)
         })
-        // The portrait mini player is a floating card, so it takes the raised
-        // popover ground a step lighter than the page and the chrome around it,
-        // whatever the bar's translucency setting says in landscape.
+        // The portrait mini player frosts on the same terms as the landscape bar:
+        // the translucency setting and Blur UI together, or the raised popover
+        // ground a step lighter than the page when either is off.
         .when_else(
-            transparent && !portrait,
+            transparent,
             |this| this.bar_surface(cx).text_color(theme.popover_foreground),
             |this| match island || portrait {
                 true => this.bg(theme.popover).text_color(theme.popover_foreground),
@@ -1171,8 +1171,10 @@ impl Render for PlayerBar {
         };
         // The compact row is too low for the seek bar's bubble to stand its usual height over it.
         let low = layout == PlayerBarLayout::Compact && !stacked && !portrait;
-        self.timeline
-            .update(cx, |timeline, cx| timeline.spread(opened, low, cx));
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.spread(opened, low, cx);
+            timeline.line_only(portrait, cx);
+        });
         let seek = self.timeline.clone();
 
         let base = Self::surface(
@@ -1206,15 +1208,14 @@ impl Render for PlayerBar {
                 let base = base.flex().w_full().h(pill).flex_none().pl(lead).pr(pad);
                 (base, span - clear * 2. - pad - lead)
             }
-            // The portrait mini player is sized by `height`, two rows at any width, not
+            // The portrait mini player is sized by `height`, one row at any width, not
             // by the strip frame the width rules pick.
             false if portrait => (
                 base.flex()
                     .w_full()
                     .h(Self::height(window, cx))
                     .flex_none()
-                    .px_5()
-                    .py_2(),
+                    .px_3(),
                 Self::strip_row(window),
             ),
             false => (Self::frame(base, window, cx), Self::strip_row(window)),
@@ -1230,35 +1231,30 @@ impl Render for PlayerBar {
         });
 
         let content = match (stacked, layout) {
-            // The portrait phone mini player: cover, title and heart over a full-width
-            // seek bar, at any width. The tools, volume and fullscreen buttons are not
-            // drawn at all, so nothing hidden answers a tap meant for the bottom tabs;
-            // volume and device choice live in the fullscreen player, which a tap on
-            // the cover and title block opens.
+            // The portrait phone mini player, one row like a phone app's: cover,
+            // title and heart, then the transport, with a bare progress line along
+            // its foot that nothing grabs. The tools, volume and fullscreen buttons
+            // are not drawn at all, so nothing hidden answers a tap meant for the
+            // bottom tabs; volume, device choice and seeking live in the fullscreen
+            // player, which a tap on the cover and title block opens.
             _ if portrait => base
-                .flex_col()
-                .justify_center()
+                .relative()
+                .items_center()
                 .gap_2()
+                .child(self.now_playing(Self::shows_track(window), window, cx))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .w_full()
-                        .child(self.now_playing(Self::shows_track(window), window, cx))
-                        .child(
-                            div().flex().items_center().child(
-                                Transport::new(&self.playback)
-                                    .compact(Self::compact_transport(window)),
-                            ),
-                        ),
+                    div().flex().items_center().child(
+                        Transport::new(&self.playback)
+                            .compact(Self::compact_transport(window)),
+                    ),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .child(div().flex_1().min_w_0().child(seek)),
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .child(seek),
                 ),
             (false, PlayerBarLayout::Centered) => base
                 .items_center()

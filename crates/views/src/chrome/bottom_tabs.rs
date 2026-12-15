@@ -5,9 +5,11 @@ use router::{Destination, LibraryTab, SettingsPage, navigate, trail};
 use ui::{ActiveTheme as _, Label, Text};
 
 /// The portrait phone tab bar: Home, Search, Library and Services along the foot,
-/// under the floating mini player. Landscape never draws it. While the library (or
-/// the history) shows, a strip of library entries stands over the tabs, since the
-/// sidebar that carries those rows in landscape is gone in portrait.
+/// under the mini player, over the fade the workspace lays along the page's foot.
+/// Landscape never draws it. While the library (or the history) shows, a row of
+/// small library chips stands over the tabs, since the sidebar that carries those
+/// rows in landscape is gone in portrait. The tabs are small labels with no icons,
+/// so the whole stack stands as thin as it can over the page.
 pub(crate) struct BottomTabs;
 
 impl BottomTabs {
@@ -22,37 +24,36 @@ impl Render for BottomTabs {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let current = trail(cx).read(cx).current();
-        let tabs: [(&str, &str, &str, Destination, bool); 4] = [
+        let tabs: [(&str, &str, Destination, bool); 4] = [
             (
                 "portrait-tab-home",
-                "icons/house.svg",
                 "nav-home",
                 Destination::Home,
                 current == Destination::Home,
             ),
             (
                 "portrait-tab-search",
-                "icons/search.svg",
                 "nav-search",
                 Destination::Search,
                 current == Destination::Search,
             ),
             (
                 "portrait-tab-library",
-                "icons/library-big.svg",
                 "sidebar-library",
                 Destination::Library(LibraryTab::Songs),
                 matches!(current, Destination::Library(_)),
             ),
             (
                 "portrait-tab-services",
-                "icons/layout-grid.svg",
                 "nav-services",
-                Destination::Settings(SettingsPage::Providers),
+                // Straight to the streaming services, not the settings list over
+                // them: the tab is named for the services themselves. Landscape
+                // keeps its own way in through Settings.
+                Destination::Settings(SettingsPage::Accounts),
                 current.in_settings(),
             ),
         ];
-        // The sidebar's library rows, as a strip of entries over the tabs. No
+        // The sidebar's library rows, as a row of chips over the tabs. No
         // liked-songs entry: the sidebar has none either, on any service.
         let entries: [(&str, &str, &str, Destination, bool); 5] = [
             (
@@ -97,27 +98,18 @@ impl Render for BottomTabs {
             .flex()
             .flex_col()
             .flex_none()
-            .mx_3()
-            .mb_3()
-            // A clear gap between the floating mini player and what stands under it,
-            // so the mini reads as floating over the page rather than stacked on it.
-            .mt_3()
-            .gap_2()
+            .gap_1()
             // Nothing under the tab bar answers a tap meant for a tab.
             .occlude()
             .when(in_library, |this| {
                 this.child(
+                    // Small chips in one row, scrolling sideways where a phone-width
+                    // panel cannot hold them all, so no label ever truncates.
                     div()
                         .id("portrait-library-entries")
                         .flex()
-                        .p_1()
-                        .gap_1()
-                        .rounded_3xl()
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .border_1()
-                        .border_color(theme.muted_foreground.opacity(0.4))
-                        .shadow_lg()
+                        .gap_1p5()
+                        .overflow_x_scroll()
                         .occlude()
                         .children(entries.into_iter().map(
                             |(id, icon, key, destination, active)| {
@@ -131,16 +123,8 @@ impl Render for BottomTabs {
                     .id("portrait-tab-list")
                     .role(Role::TabList)
                     .flex()
-                    .p_1()
-                    .gap_1()
-                    .rounded_full()
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .border_1()
-                    .border_color(theme.muted_foreground.opacity(0.4))
-                    .shadow_lg()
                     .occlude()
-                    .children(tabs.into_iter().map(|(id, icon, key, destination, active)| {
+                    .children(tabs.into_iter().map(|(id, key, destination, active)| {
                         let label = i18n::lookup(key, None);
                         div()
                             .id(id)
@@ -150,49 +134,25 @@ impl Render for BottomTabs {
                             .flex_1()
                             .flex()
                             .justify_center()
-                            .rounded_full()
                             .cursor_pointer()
                             .text_color(match active {
                                 true => theme.foreground,
                                 false => theme.muted_foreground,
                             })
-                            .when(active, |this| this.bg(theme.secondary))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_click(move |_, _, cx: &mut App| {
-                                navigate(destination.clone(), cx)
-                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx: &mut App| navigate(destination.clone(), cx))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap_1()
                                     .px_3()
                                     .py_1p5()
-                                    .child(
-                                        svg()
-                                            .path(icons::path(icon))
-                                            .flex_none()
-                                            .size(px(20.))
-                                            // An svg takes no colour from its parent;
-                                            // without this it paints in nothing.
-                                            .text_color(match active {
-                                                true => theme.foreground,
-                                                false => theme.muted_foreground,
-                                            }),
-                                    )
-                                    .child(
-                                        Label::new(label).text_size(theme.text(Text::Small)),
-                                    ),
+                                    .child(Label::new(label).text_size(theme.text(Text::Small))),
                             )
                     })),
             )
     }
 }
 
-/// One library entry in the strip over the tabs: its glyph over its name.
+/// One library chip over the tabs: its glyph beside its name, in a small pill.
 fn entry(
     id: &'static str,
     icon: &'static str,
@@ -203,46 +163,38 @@ fn entry(
 ) -> impl IntoElement {
     let theme = *cx.theme();
     let label = i18n::lookup(key, None);
+    let ink = match active {
+        true => theme.background,
+        false => theme.foreground,
+    };
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
         .aria_selected(active)
-        // Equal shares of the strip, even in a phone-width panel: without the
-        // zero minimum each entry keeps its label's width and the row spills.
-        .flex_1()
-        .min_w_0()
+        .flex_none()
         .flex()
-        .flex_col()
         .items_center()
         .gap_1()
-        .px_1()
-        .py_2()
-        .rounded_3xl()
+        .px_3()
+        .py_1()
+        .rounded_full()
         .cursor_pointer()
-        .text_color(match active {
+        .bg(match active {
             true => theme.foreground,
-            false => theme.muted_foreground,
+            false => theme.secondary,
         })
-        .when(active, |this| this.bg(theme.secondary))
+        .text_color(ink)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, _, cx: &mut App| navigate(destination.clone(), cx))
         .child(
             svg()
                 .path(icons::path(icon))
                 .flex_none()
-                .size(px(18.))
-                .text_color(match active {
-                    true => theme.foreground,
-                    false => theme.muted_foreground,
-                }),
+                .size(px(14.))
+                // An svg takes no colour from its parent; without this it paints
+                // in nothing.
+                .text_color(ink),
         )
-        .child(
-            Label::new(label)
-                .text_size(theme.text(Text::Small))
-                .w_full()
-                .min_w_0()
-                .text_center()
-                .truncate(),
-        )
+        .child(Label::new(label).text_size(theme.text(Text::Small)))
 }
