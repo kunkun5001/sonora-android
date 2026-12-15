@@ -8,8 +8,8 @@ use ui::{ActiveTheme as _, Label, Text};
 /// under the mini player, over the fade the workspace lays along the page's foot.
 /// Landscape never draws it. While the library (or the history) shows, a row of
 /// small library chips stands over the tabs, since the sidebar that carries those
-/// rows in landscape is gone in portrait. The tabs are small labels with no icons,
-/// so the whole stack stands as thin as it can over the page.
+/// rows in landscape is gone in portrait. The tabs are an icon over a small
+/// label, the way a phone tab bar reads, kept as thin as that allows.
 pub(crate) struct BottomTabs;
 
 impl BottomTabs {
@@ -24,27 +24,31 @@ impl Render for BottomTabs {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let current = trail(cx).read(cx).current();
-        let tabs: [(&str, &str, Destination, bool); 4] = [
+        let tabs: [(&str, &str, &str, Destination, bool); 4] = [
             (
                 "portrait-tab-home",
+                "icons/house.svg",
                 "nav-home",
                 Destination::Home,
                 current == Destination::Home,
             ),
             (
                 "portrait-tab-search",
+                "icons/search.svg",
                 "nav-search",
                 Destination::Search,
                 current == Destination::Search,
             ),
             (
                 "portrait-tab-library",
+                "icons/library-big.svg",
                 "sidebar-library",
                 Destination::Library(LibraryTab::Songs),
                 matches!(current, Destination::Library(_)),
             ),
             (
                 "portrait-tab-services",
+                "icons/layout-grid.svg",
                 "nav-services",
                 // Straight to the streaming services, not the settings list over
                 // them: the tab is named for the services themselves. Landscape
@@ -124,30 +128,54 @@ impl Render for BottomTabs {
                     .role(Role::TabList)
                     .flex()
                     .occlude()
-                    .children(tabs.into_iter().map(|(id, key, destination, active)| {
-                        let label = i18n::lookup(key, None);
-                        div()
-                            .id(id)
-                            .role(Role::Tab)
-                            .aria_label(label.clone())
-                            .aria_selected(active)
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_color(match active {
-                                true => theme.foreground,
-                                false => theme.muted_foreground,
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, _, cx: &mut App| navigate(destination.clone(), cx))
-                            .child(
+                    .children(
+                        tabs.into_iter()
+                            .map(|(id, icon, key, destination, active)| {
+                                let label = i18n::lookup(key, None);
+                                let ink = match active {
+                                    true => theme.foreground,
+                                    false => theme.muted_foreground,
+                                };
                                 div()
-                                    .px_3()
-                                    .py_1p5()
-                                    .child(Label::new(label).text_size(theme.text(Text::Small))),
-                            )
-                    })),
+                                    .id(id)
+                                    .role(Role::Tab)
+                                    .aria_label(label.clone())
+                                    .aria_selected(active)
+                                    .flex_1()
+                                    .flex()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_color(ink)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, _, cx: &mut App| {
+                                        navigate(destination.clone(), cx)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap_0p5()
+                                            .px_3()
+                                            .py_1()
+                                            .child(
+                                                svg()
+                                                    .path(icons::path(icon))
+                                                    .flex_none()
+                                                    .size(px(18.))
+                                                    // An svg takes no colour from its parent;
+                                                    // without this it paints in nothing.
+                                                    .text_color(ink),
+                                            )
+                                            .child(
+                                                Label::new(label)
+                                                    .text_size(theme.text(Text::Small)),
+                                            ),
+                                    )
+                            }),
+                    ),
             )
     }
 }

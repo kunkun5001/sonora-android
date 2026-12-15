@@ -84,6 +84,11 @@ devices-session-people = { $count ->
    *[other] { $count } people in this Session
     }
 fullscreen-artwork = Artwork
+player-from-album = Playing from album
+player-from-playlist = Playing from playlist
+player-from-artist = Playing from artist
+player-from-radio = Playing from radio
+player-from-library = Playing from library
 fullscreen-panels = Now playing views
 
 # play button

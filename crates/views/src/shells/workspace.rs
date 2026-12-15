@@ -32,10 +32,10 @@ const SHIFT_REST: f32 = 0.002;
 /// How tall the band the page fades out through under the island stands, as a multiple of the
 /// island's bar.
 const ISLAND_FADE: f32 = 2.;
-/// What stands under the portrait mini player: the gap under it, the label-only
-/// tab row and the padding at the window's foot. The library chips add their own
+/// What stands under the portrait mini player: the gap under it, the icon
+/// and label tab row and the padding at the window's foot. The library chips add their own
 /// row and gap over the tabs while they show.
-const PORTRAIT_UNDER_MINI: f32 = 43.;
+const PORTRAIT_UNDER_MINI: f32 = 59.;
 const PORTRAIT_CHIPS: f32 = 27.;
 /// How far above the portrait stack its fade into the page colour starts, and how
 /// many straight pieces the eased fade is drawn in, since a gradient only runs

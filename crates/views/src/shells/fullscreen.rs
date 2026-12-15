@@ -15,9 +15,11 @@ use i18n::t;
 use input::{
     ToggleFullscreen, ToggleLyrics, ToggleQueue, ToggleWindowFullscreen, WORKSPACE_CONTEXT,
 };
-use router::{Destination, navigate};
+use music::{RadioSeed, Shape};
+use router::{Destination, LibraryTab, navigate};
 use state::{
-    AppSettings, Cover, FullscreenControlsAutohide, Playback, PlaybackState, Queue, SideTab, Sonora,
+    AppSettings, Cover, FullscreenControlsAutohide, Playback, PlaybackState, Queue, Shelf, SideTab,
+    Sonora, Whence,
 };
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, Flight, Label, Motion, Motioned as _, Popup, Room,
@@ -1130,11 +1132,11 @@ impl FullscreenView {
             .on_mouse_move(cx.listener(Self::hover))
             .on_click(|_, _, cx| cx.stop_propagation());
         if portrait(window) && self.panel.is_none() {
-            // The portrait artwork tab: the title stands under the cover, so the
-            // bar holds only the seek bar over the centred transport, the sessions
-            // picker at its left end and the volume and leave button at its right,
-            // in the footprint the narrow bar already reserves. The pill floats
-            // over it where it always has.
+            // The portrait artwork tab, laid out the way a phone player is: the
+            // title stands under the cover, so the bar holds the centred
+            // transport over the seek bar, and a last row with the sessions
+            // picker at its left end and the volume and leave button at its
+            // right. The pill floats over it where it always has.
             let BarParts {
                 transport,
                 seek,
@@ -1149,19 +1151,19 @@ impl FullscreenView {
                 .justify_center()
                 .gap_2()
                 .w_full()
-                .h(PlayerBar::strip_height(window, cx))
+                .h(self.bar_height(window, cx))
                 .flex_none()
                 .px_5()
                 .py_2()
+                .child(div().flex().w_full().justify_center().child(transport))
                 .child(seek)
                 .child(
                     div()
                         .relative()
                         .flex()
                         .w_full()
+                        .h(theme.metrics.control_small)
                         .items_center()
-                        .justify_center()
-                        .child(transport)
                         .children(tools.map(|tools| {
                             div()
                                 .absolute()
@@ -1606,6 +1608,119 @@ impl FullscreenView {
             .child(self.leave(idle, ambient::shown(cx), false, cx))
     }
 
+    /// How tall the bar along the bottom stands. The portrait artwork tab's
+    /// bar carries a third row under the seek bar, so it stands a small
+    /// control and a gap taller than the narrow bar's strip; the pill, the
+    /// dock zone and the page's foot all measure from this, so they move
+    /// with it and the pill keeps floating over the bar.
+    fn bar_height(&self, window: &Window, cx: &App) -> Pixels {
+        let strip = PlayerBar::strip_height(window, cx);
+        match portrait(window) && self.panel.is_none() {
+            true => strip + cx.theme().metrics.control_small + px(8.),
+            false => strip,
+        }
+    }
+
+    /// The portrait player's head: what the song is playing from, centred at
+    /// the top the way a phone player names it, and the overflow button at
+    /// the top right opening the track menu a right click on the title
+    /// opens. Both sink and fade with the controls, on every tab. The source
+    /// stands only while it has a name to show, and tapping it opens its
+    /// page.
+    fn portrait_head(&self, hide: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let source = self.playback.read(cx).shown_origin(cx).and_then(|origin| {
+            let id = SharedString::from(origin.id.text());
+            let (kind, place) = match origin.whence {
+                Whence::Album => (t!("player-from-album"), Destination::Album(id)),
+                Whence::Playlist => (t!("player-from-playlist"), Destination::Playlist(id)),
+                Whence::Artist => (t!("player-from-artist"), Destination::Artist(id)),
+                Whence::Radio => (t!("player-from-radio"), Destination::Song(id)),
+                Whence::CollectionRadio(RadioSeed::Album) => {
+                    (t!("player-from-radio"), Destination::Album(id))
+                }
+                Whence::CollectionRadio(RadioSeed::Playlist) => {
+                    (t!("player-from-radio"), Destination::Playlist(id))
+                }
+                Whence::CollectionRadio(RadioSeed::Artist) => {
+                    (t!("player-from-radio"), Destination::Artist(id))
+                }
+                Whence::Saved | Whence::Local => (
+                    t!("player-from-library"),
+                    Destination::Library(LibraryTab::Songs),
+                ),
+            };
+            let name = match origin.whence {
+                Whence::Saved => {
+                    match Sonora::global(cx).library.read(cx).shape(Shelf::Streaming) {
+                        Shape::Saved => t!("library-liked-songs"),
+                        Shape::Catalog(_) => t!("nav-songs"),
+                    }
+                }
+                Whence::Local => t!("nav-local"),
+                _ => origin.name.clone()?,
+            };
+            Some((kind, name, place))
+        });
+        div().absolute().top_2().left_0().right_0().child(
+            div()
+                .relative()
+                .top(px(SINK) * hide)
+                .opacity(1. - hide)
+                .flex()
+                .justify_center()
+                .px_5()
+                // The page behind answers nothing meant for the head.
+                .occlude()
+                .children(source.map(|(kind, name, place)| {
+                    div()
+                        .id("fullscreen-source")
+                        .role(Role::Link)
+                        .aria_label(name.clone())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .w_full()
+                        .min_w_0()
+                        .px_10()
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| navigate(place.clone(), cx))
+                        .child(
+                            Label::new(kind)
+                                .text_size(theme.text(Text::Tiny))
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_center()
+                                .text_size(theme.text(Text::Small))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                }))
+                .child(
+                    div().absolute().right_5().top_0().child(
+                        Button::new("fullscreen-overflow")
+                            .ghost()
+                            .small()
+                            .icon("icons/ellipsis.svg")
+                            .tooltip("common-more")
+                            .when(ambient::shown(cx), Button::frosted)
+                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                                let Some(track) = this.playback.read(cx).shown_track(cx) else {
+                                    return;
+                                };
+                                this.open_context_menu(track, event.position(), cx);
+                                cx.stop_propagation();
+                            })),
+                    ),
+                ),
+        )
+    }
+
     /// The pill below `Room::Wide`, floating centred over whatever lies above the bar along the
     /// bottom. It sinks and fades with the controls.
     fn floating(&self, hide: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1613,7 +1728,7 @@ impl FullscreenView {
             .absolute()
             .left_0()
             .right_0()
-            .bottom(PlayerBar::strip_height(window, cx) + px(PILL_LIFT))
+            .bottom(self.bar_height(window, cx) + px(PILL_LIFT))
             .flex()
             .justify_center()
             .child(
@@ -1637,7 +1752,7 @@ impl FullscreenView {
             .left_0()
             .right_0()
             .bottom_0()
-            .h(PlayerBar::strip_height(window, cx) + pill + px(PILL_LIFT))
+            .h(self.bar_height(window, cx) + pill + px(PILL_LIFT))
             .on_hover(cx.listener(|this, hovering: &bool, _, cx| {
                 this.over_dock = *hovering;
                 cx.notify();
@@ -1694,7 +1809,7 @@ impl Shell for FullscreenView {
         let viewport = window.viewport_size().width;
         if !Room::of(viewport).fits(Room::Wide) {
             return Footing::open(
-                PlayerBar::strip_height(window, cx) + px(PILL_LIFT) + Self::pill_height(cx),
+                self.bar_height(window, cx) + px(PILL_LIFT) + Self::pill_height(cx),
             );
         }
         if self.panel.is_none() {
@@ -1802,8 +1917,8 @@ impl Render for FullscreenView {
         let pill = Self::pill_height(cx);
         let foot = match (narrow, self.panel.is_some()) {
             (false, _) => Self::deck_foot(window, cx),
-            (true, true) => PlayerBar::strip_height(window, cx),
-            (true, false) => PlayerBar::strip_height(window, cx) + pill + px(PILL_LIFT * 2.),
+            (true, true) => self.bar_height(window, cx),
+            (true, false) => self.bar_height(window, cx) + pill + px(PILL_LIFT * 2.),
         };
         let stack = theme.metrics.title_bar + rem * (COLUMN_GAP * 2.) + foot + meta;
         // The dock reserves the cap it clamps itself to while fading, and nothing at all once
@@ -2269,6 +2384,9 @@ impl Render for FullscreenView {
                     .when(idle < 1. || hide < 1., |this| {
                         this.child(self.corner(hide, idle, window, cx))
                     }),
+            })
+            .when(portrait(window) && hide < 1., |this| {
+                this.child(self.portrait_head(hide, cx))
             })
             .when(!self.awake && self.on_show, |this| {
                 this.child(self.dormant(cx))
