@@ -1,6 +1,6 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use gpui::{App, Context, Render, Window, div, svg};
+use gpui::{App, Context, MouseButton, Render, Window, div, px, svg};
 use router::{Destination, LibraryTab, SettingsPage, navigate, trail};
 use ui::{ActiveTheme as _, Label, Text};
 
@@ -44,7 +44,7 @@ impl Render for BottomTabs {
             ),
             (
                 "portrait-tab-services",
-                "icons/radio.svg",
+                "icons/layout-grid.svg",
                 "nav-services",
                 Destination::Settings(SettingsPage::Providers),
                 current.in_settings(),
@@ -57,13 +57,17 @@ impl Render for BottomTabs {
             .flex_none()
             .mx_3()
             .mb_3()
-            .mt_2()
+            // A clear 16px between the floating mini player and the tabs, so the mini
+            // reads as floating over them rather than stacked on them.
+            .mt_4()
             .p_1()
             .gap_1()
             .rounded_full()
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .shadow_lg()
+            // Nothing under the tab bar answers a tap meant for a tab.
+            .occlude()
             .children(tabs.into_iter().map(|(id, icon, key, destination, active)| {
                 let label = i18n::lookup(key, None);
                 div()
@@ -81,20 +85,21 @@ impl Render for BottomTabs {
                         false => theme.muted_foreground,
                     })
                     .when(active, |this| this.bg(theme.secondary))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, _, cx: &mut App| navigate(destination.clone(), cx))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap_0p5()
+                            .gap_1()
                             .px_3()
-                            .py_1()
+                            .py_1p5()
                             .child(
                                 svg()
                                     .path(icons::path(icon))
                                     .flex_none()
-                                    .size(theme.text(Text::Body)),
+                                    .size(px(20.)),
                             )
                             .child(
                                 Label::new(label).text_size(theme.text(Text::Small)),

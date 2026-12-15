@@ -315,7 +315,10 @@ impl Render for Workspace {
         let bar_height = PlayerBar::height(window, cx);
         let floating = !portrait && PlayerBar::floating(window, cx);
         // A floating island has no bar to stop the page at, so it runs under it too.
-        let underlap = self.settings.read(cx).player_bar_translucent() || floating;
+        // Portrait never underlaps: the mini player stands in the flow over the bottom
+        // tabs, so nothing of it can slide under the tabs and answer their taps.
+        let underlap =
+            !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
         let bottom = match underlap {
             true => bar_height,
             false => Pixels::ZERO,
@@ -633,6 +636,8 @@ impl Render for Workspace {
                             .mt_2()
                             .rounded_3xl()
                             .overflow_hidden()
+                            .border_1()
+                            .border_color(theme.border)
                             .shadow_lg()
                     })
                     .map(|bar| match (island, underlap) {

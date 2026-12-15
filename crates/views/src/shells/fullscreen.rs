@@ -31,7 +31,7 @@ use crate::chrome::{
 };
 use crate::shared::artist_links::ArtistLinks as _;
 use crate::shared::menus::{CardMenu, ItemMenu};
-use crate::shared::now_playing::{title_page, track_details};
+use crate::shared::now_playing::{DetailsMode, title_page, track_details};
 use crate::shared::seek::{EndClock, SeekTime, clock_ems, moved};
 use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellSwap};
 use crate::shared::transport::{LikeButton, Transport};
@@ -1065,7 +1065,16 @@ impl FullscreenView {
                 }));
         let cover = PlayerBar::tuck(cover, side, room, window);
         let details = PlayerBar::shows_track(window)
-            .then(|| track_details(track, &self.playback, false, crate::chrome::portrait(window), Self::menu_at, cx));
+            .then(|| {
+                track_details(
+                    track,
+                    &self.playback,
+                    false,
+                    DetailsMode::Fullscreen,
+                    Self::menu_at,
+                    cx,
+                )
+            });
         let sound = match PlayerBar::volume(window, cx) {
             Volume::Slider(width) => dozing(
                 volume_slider(
