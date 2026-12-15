@@ -72,8 +72,6 @@ struct Shape {
     /// stretches.
     drawn: Option<f32>,
     icon: Option<SharedString>,
-    /// How large the icon draws, for a button whose glyph carries the row.
-    icon_size: Pixels,
     pop: Sprung,
     /// The icon a swap replaced and how much of it is left, from 1 as it starts to shrink away.
     leaving: Option<(SharedString, Sprung)>,
@@ -99,6 +97,8 @@ pub struct Button {
     /// What a screen reader calls the button when that differs from the visible label.
     name: Option<SharedString>,
     icon: Option<SharedString>,
+    /// How large the icon draws, for a button whose glyph carries the row.
+    glyph_size: Pixels,
     /// A small element drawn after the icon and before the label, as a picker's curve sketch.
     leading: Option<AnyElement>,
     /// A small element drawn right after the label, as an info hint about the row.
@@ -162,7 +162,7 @@ impl Button {
             reserve: Vec::new(),
             name: None,
             icon: None,
-            icon_size: ICON,
+            glyph_size: ICON,
             leading: None,
             beside: None,
             detail: None,
@@ -242,10 +242,10 @@ impl Button {
         self
     }
 
-    /// Draws the icon at `size` rather than the usual glyph size, for a control
-    /// that stands larger than the row it sits in.
-    pub fn icon_size(mut self, size: Pixels) -> Self {
-        self.icon_size = size;
+    /// Draws the icon at `glyph_size` rather than the usual glyph size, for a
+    /// control that stands larger than the row it sits in.
+    pub fn icon_size(mut self, glyph_size: Pixels) -> Self {
+        self.glyph_size = glyph_size;
         self
     }
 
@@ -521,7 +521,7 @@ impl RenderOnce for Button {
             reserve,
             name,
             icon,
-            icon_size,
+            glyph_size: icon_size,
             leading,
             beside,
             detail,
@@ -1141,7 +1141,7 @@ impl RenderOnce for Button {
 /// and moved `shift` sideways from its place.
 fn glyph(
     path: SharedString,
-    size: Pixels,
+    glyph_size: Pixels,
     color: Hsla,
     turn: f32,
     scale: f32,
@@ -1149,7 +1149,7 @@ fn glyph(
 ) -> Svg {
     svg()
         .path(icons::path(path))
-        .size(size)
+        .size(glyph_size)
         .flex_none()
         .text_color(color)
         .with_transformation(

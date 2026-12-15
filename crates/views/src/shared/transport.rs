@@ -312,7 +312,13 @@ fn previous(
     waited(button, waiting, waiting.is_some_and(|held| held.moving_on))
 }
 
-fn next(playback: &Entity<Playback>, frosted: bool, waiting: Option<&Waiting>, cx: &App) -> Button {
+fn next(
+    playback: &Entity<Playback>,
+    frosted: bool,
+    phone: bool,
+    waiting: Option<&Waiting>,
+    cx: &App,
+) -> Button {
     let enabled = playback.read(cx).can_next(cx);
     let live = playback.read(cx).shown_listen_mode(cx).live();
     let playback = playback.clone();
