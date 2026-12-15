@@ -52,9 +52,9 @@ impl Render for BottomTabs {
                 current.in_settings(),
             ),
         ];
-        // The sidebar's library rows, as a strip of entries over the tabs. Liked
-        // songs are the songs page itself, so that entry lands there too.
-        let entries: [(&str, &str, &str, Destination, bool); 6] = [
+        // The sidebar's library rows, as a strip of entries over the tabs. No
+        // liked-songs entry: the sidebar has none either, on any service.
+        let entries: [(&str, &str, &str, Destination, bool); 5] = [
             (
                 "portrait-library-songs",
                 LibraryTab::Songs.icon(),
@@ -82,13 +82,6 @@ impl Render for BottomTabs {
                 "nav-playlists",
                 Destination::Library(LibraryTab::Playlists),
                 current == Destination::Library(LibraryTab::Playlists),
-            ),
-            (
-                "portrait-library-liked",
-                "icons/heart-filled.svg",
-                "library-liked-songs",
-                Destination::Library(LibraryTab::Songs),
-                false,
             ),
             (
                 "portrait-library-history",
@@ -215,7 +208,10 @@ fn entry(
         .role(Role::Button)
         .aria_label(label.clone())
         .aria_selected(active)
+        // Equal shares of the strip, even in a phone-width panel: without the
+        // zero minimum each entry keeps its label's width and the row spills.
         .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .items_center()
@@ -244,6 +240,9 @@ fn entry(
         .child(
             Label::new(label)
                 .text_size(theme.text(Text::Small))
+                .w_full()
+                .min_w_0()
+                .text_center()
                 .truncate(),
         )
 }
