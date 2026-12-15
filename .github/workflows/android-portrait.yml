@@ -1,0 +1,167 @@
+name: Android APK (portrait)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [portrait-phone-ui]
+
+concurrency:
+  group: android-portrait-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GPUI_REPO: https://github.com/sonorahq/gpui.git
+  GPUI_REF: 2dec30604ae1f0bb135788f45348f152d5a59ae5
+  NDK_VERSION: 28.0.13004108
+  RUST_TOOLCHAIN: 1.100.0
+  # Override gpui/rust-toolchain.toml (pins 1.98.1, which lacks DropGuard
+  # and would auto-install without the Android target).
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.* /opt/ghc /usr/local/share/boost || true
+          df -h /
+
+      # This repo is the Sonora fork (Android changes committed directly);
+      # check it out as the sonora-src sibling gpui_android expects.
+      - name: Check out this repository as sonora-src
+        uses: actions/checkout@v4
+        with:
+          path: sonora-src
+
+      - name: Clone GPUI fork
+        run: |
+          git clone "$GPUI_REPO" gpui
+          git -C gpui checkout "$GPUI_REF"
+
+      - name: Inject vendored gpui_android into gpui workspace
+        run: |
+          cp -r sonora-src/android/gpui_android gpui/crates/gpui_android
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("gpui/Cargo.toml")
+          s = p.read_text()
+          anchor = '    "crates/gpui",\n'
+          assert anchor in s
+          s = s.replace(anchor, anchor + '    "crates/gpui_android",\n', 1)
+          s += '\n[patch."https://github.com/sonorahq/gpui"]\n'
+          s += 'gpui = { path = "crates/gpui" }\n'
+          s += 'gpui_platform = { path = "crates/gpui_platform" }\n'
+          p.write_text(s)
+
+          p = pathlib.Path("gpui/crates/gpui_renderer_wgpu/src/wgpu_context.rs")
+          s = p.read_text()
+          cfg = ('    #[cfg(all(\n'
+                 '        not(target_family = "wasm"),\n'
+                 '        any(test, feature = "bench-support", feature = "test-support")\n'
+                 '    ))]\n')
+          assert cfg + "    pub(crate) fn new_headless()" in s, "new_headless anchor"
+          s = s.replace(cfg + "    pub(crate) fn new_headless()", "    pub fn new_headless()", 1)
+          assert cfg + "    fn create_headless()" in s, "create_headless anchor"
+          s = s.replace(cfg + "    fn create_headless()", "    fn create_headless()", 1)
+          anchor3 = "    pub fn new_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {"
+          assert anchor3 in s
+          helper = pathlib.Path("sonora-src/android/headless_with_display.rs.txt").read_text()
+          s = s.replace(anchor3, helper + "\n" + anchor3, 1)
+          # headless_target_format is cfg-gated the same way
+          assert cfg in s, "headless_target_format cfg"
+          s = s.replace(cfg, "", 1)
+          p.write_text(s)
+          print("patched wgpu_context.rs")
+
+          p = pathlib.Path("gpui/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs")
+          s = p.read_text()
+          anchor4 = '    #[cfg(target_family = "wasm")]\n    pub fn new_from_canvas('
+          assert anchor4 in s, "new_from_canvas anchor"
+          helper = pathlib.Path("sonora-src/android/new_with_atlas.rs.txt").read_text()
+          s = s.replace(anchor4, helper + anchor4, 1)
+          p.write_text(s)
+          print("patched wgpu_renderer.rs")
+          PYEOF
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK packages
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" "build-tools;35.0.0" \
+            "ndk;$NDK_VERSION" "cmake;3.22.1"
+
+      - name: Install Rust toolchain
+        run: |
+          set -x
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+
+      - name: Install cargo-ndk (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build native library (release, sonora feature)
+        working-directory: gpui
+        run: |
+          set -o pipefail
+          export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          export LIBCLANG_PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib"
+          cargo ndk -t arm64-v8a -P 26 \
+            -o crates/gpui_android/android/app/src/main/jniLibs \
+            build -p gpui_android --features sonora --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
+
+      - name: Assemble APK (fixed key if secrets set, else debug-signed; targetSdk 32)
+        working-directory: gpui/crates/gpui_android/android
+        env:
+          SONORA_KEYSTORE_BASE64: ${{ secrets.SONORA_KEYSTORE_BASE64 }}
+          SONORA_KEYSTORE_PASSWORD: ${{ secrets.SONORA_KEYSTORE_PASSWORD }}
+          SONORA_KEY_ALIAS: ${{ secrets.SONORA_KEY_ALIAS }}
+          SONORA_KEY_PASSWORD: ${{ secrets.SONORA_KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          if [ -n "$SONORA_KEYSTORE_BASE64" ]; then
+            echo "$SONORA_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/sonora-release.p12"
+            export SONORA_KEYSTORE_PATH="$RUNNER_TEMP/sonora-release.p12"
+            echo "signing with the fixed Sonora key"
+          else
+            echo "no SONORA_KEYSTORE_BASE64 secret; falling back to debug signing"
+          fi
+          sed -i 's/targetSdk = 35/targetSdk = 32/' app/build.gradle.kts
+          curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.10.0/gradle/wrapper/gradle-wrapper.jar
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
+          ls -lh "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-quest-arm64-apk
+          path: sonora-quest-arm64.apk
+          if-no-files-found: error
+
+      - name: Upload build logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            cargo-build.log
+            gradle-build.log
+          if-no-files-found: ignore
