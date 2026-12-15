@@ -116,17 +116,20 @@ pub(crate) fn track_details<V: 'static>(
         }
         // The row is one line of the title tall, so the heart beside it reaches past it rather
         // than pushing the artist line down.
-        false => div()
-            .w_full()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
-            .gap_1()
-            .when(recommended, |this| this.child(Sparkle::new()))
-            .when(heart_first, |this| this.child(actions.clone()))
-            .child(title)
-            .when(!heart_first, |this| this.child(actions)),
+        false => {
+            let row = div()
+                .w_full()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
+                .gap_1()
+                .when(recommended, |this| this.child(Sparkle::new()));
+            match heart_first {
+                true => row.child(actions).child(title),
+                false => row.child(title).child(actions),
+            }
+        }
     };
     div()
         .flex()
