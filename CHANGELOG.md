@@ -59,6 +59,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Portrait queue and lyrics panels stand clear of the player's head.
 - The portrait player's visualizer sharpens once its controls hide.
 - Scrolling on macOS no longer falls a frame behind the trackpad or stalls while the window keeps redrawing.
 - Playing something new through Soloist no longer brings back songs left in your Spotify queue from before.

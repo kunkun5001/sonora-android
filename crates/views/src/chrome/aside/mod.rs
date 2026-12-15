@@ -13,7 +13,7 @@ use i18n::t;
 use state::{Playback, Queue, SideTab};
 use ui::{ActiveTheme as _, Label, snapped};
 
-use crate::chrome::Chrome;
+use crate::chrome::{Chrome, portrait};
 
 mod body;
 mod placed;
@@ -303,7 +303,13 @@ impl RenderOnce for PanelHeader {
                 this.child(Label::new(i18n::lookup(self.title, None)).eyebrow())
             })
             .when(!self.titled, |this| {
-                this.justify_end().pr(theme.metrics.control + px(8.))
+                // In portrait the corner button the controls keep clear of is
+                // gone from the top, and the head above the panel holds the
+                // overflow button, so the controls end at the panel's edge.
+                this.justify_end().pr(match portrait(window) {
+                    true => px(8.),
+                    false => theme.metrics.control + px(8.),
+                })
             })
             .children(self.controls)
     }

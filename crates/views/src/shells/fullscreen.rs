@@ -2289,6 +2289,14 @@ impl Render for FullscreenView {
                         .min_w_0()
                         .min_h_0()
                         .h_full()
+                        // The portrait head floats over the top of the window, so a
+                        // panel stands below it rather than under it: the queue's
+                        // controls and the lyrics' first lines keep clear of the
+                        // playing-from name and the overflow button. The room stays
+                        // while the controls sleep, so the panel never jumps.
+                        .when(portrait(window), |this| {
+                            this.pt(theme.metrics.title_bar + theme.metrics.pad)
+                        })
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child({
                             let panel_bounds = self.panel_bounds.clone();
