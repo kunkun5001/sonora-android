@@ -19,6 +19,7 @@ pub struct Popup {
     close: Option<Close>,
     above: bool,
     sticky: bool,
+    sheet: bool,
 }
 
 impl Popup {
@@ -29,6 +30,20 @@ impl Popup {
             close: None,
             above: false,
             sticky: false,
+            sheet: false,
+        }
+    }
+
+    /// Opens the menu as a sheet along the window's bottom edge, the way a
+    /// phone player raises its overflow menu, rather than at a point.
+    pub fn sheet(menu: Menu) -> Self {
+        Self {
+            at: point(Pixels::ZERO, Pixels::ZERO),
+            menu,
+            close: None,
+            above: false,
+            sticky: false,
+            sheet: true,
         }
     }
 
@@ -66,8 +81,13 @@ impl RenderOnce for Popup {
             close,
             above,
             sticky,
+            sheet,
         } = self;
-        let menu = menu.pressed_at(at);
+        // A sheet is picked by tapping, so no press is held over it.
+        let menu = match sheet {
+            true => menu.sheet(),
+            false => menu.pressed_at(at),
+        };
         let (menu, nudge) = match above {
             true => (menu.above(), point(NUDGE, -NUDGE)),
             false => (menu, point(NUDGE, NUDGE)),
@@ -93,9 +113,14 @@ impl RenderOnce for Popup {
             }
         };
 
-        anchored()
-            .position(at + nudge)
-            .snap_to_window_with_margin(MARGIN)
-            .child(menu)
+        match sheet {
+            // The menu places its own sheet against the bottom edge.
+            true => menu.into_any_element(),
+            false => anchored()
+                .position(at + nudge)
+                .snap_to_window_with_margin(MARGIN)
+                .child(menu)
+                .into_any_element(),
+        }
     }
 }

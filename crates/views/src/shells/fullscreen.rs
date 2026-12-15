@@ -155,7 +155,11 @@ pub struct FullscreenView {
     full: Option<SharedString>,
     revision: usize,
     track_menu: ItemMenu,
-    context_menu: Option<(music::Track, Point<Pixels>)>,
+    /// The track menu on show, where a right click opened it, and whether it
+    /// stands as a bottom sheet instead, as the overflow button opens it.
+    context_menu: Option<(music::Track, Point<Pixels>, bool)>,
+    /// The bottom sheet menu's scrollbar, for a sheet taller than its room.
+    sheet_scrollbar: Entity<Scrollbar>,
     last_moved: Instant,
     /// When the controls may next sleep. A press pushes it further out than hover does, and
     /// hover never pulls it back in.
@@ -291,6 +295,7 @@ impl FullscreenView {
         visualizer.draw_through(spectrum.entity_id());
         let me = cx.entity_id();
         let playlist_scrollbar = cx.new(|_| Scrollbar::inset().watching(me));
+        let sheet_scrollbar = cx.new(|_| Scrollbar::inset().watching(me));
 
         Self {
             playback,
@@ -312,6 +317,7 @@ impl FullscreenView {
             revision: 0,
             track_menu: ItemMenu::new(playlist_scrollbar, cx),
             context_menu: None,
+            sheet_scrollbar,
             last_moved: Instant::now(),
             rest_at: Instant::now(),
             last_pos: None,
@@ -815,10 +821,11 @@ impl FullscreenView {
         &mut self,
         track: music::Track,
         position: Point<Pixels>,
+        sheet: bool,
         cx: &mut Context<Self>,
     ) {
         self.track_menu.reset(cx);
-        self.context_menu = Some((track, position));
+        self.context_menu = Some((track, position, sheet));
         cx.notify();
     }
 
@@ -927,7 +934,7 @@ impl FullscreenView {
                                         return;
                                     };
                                     window.prevent_default();
-                                    this.open_context_menu(track, event.position, cx);
+                                    this.open_context_menu(track, event.position, false, cx);
                                     cx.stop_propagation();
                                 }),
                             )
@@ -977,7 +984,7 @@ impl FullscreenView {
         let Some(track) = self.playback.read(cx).shown_track(cx) else {
             return;
         };
-        self.open_context_menu(track, position, cx);
+        self.open_context_menu(track, position, false, cx);
         cx.stop_propagation();
     }
 
@@ -1112,8 +1119,16 @@ impl FullscreenView {
                 .child(cover)
                 .children(details)
                 .into_any_element(),
-            transport: dozing(self.transport_row("fullscreen-transport", false, cx), hide)
-                .into_any_element(),
+            transport: dozing(
+                self.transport_row(
+                    "fullscreen-transport",
+                    false,
+                    portrait(window) && self.panel.is_none(),
+                    cx,
+                ),
+                hide,
+            )
+            .into_any_element(),
             seek: dozing(self.seek(cx), hide).into_any_element(),
             tools: Some(
                 dozing(PlayerBar::tools_like(self.sessions.clone(), cx), hide).into_any_element(),
@@ -1197,6 +1212,7 @@ impl FullscreenView {
         &self,
         id: &'static str,
         big: bool,
+        phone: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         div()
@@ -1207,7 +1223,7 @@ impl FullscreenView {
                 this.over_transport = *hovering;
                 cx.notify();
             }))
-            .child(Transport::new(&self.playback).big(big))
+            .child(Transport::new(&self.playback).big(big).phone(phone))
     }
 
     fn seek(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1311,7 +1327,7 @@ impl FullscreenView {
             .w_full()
             .child(self.seek(cx))
             .child(
-                self.transport_row("fullscreen-transport", true, cx)
+                self.transport_row("fullscreen-transport", true, false, cx)
                     .relative()
                     .w_full()
                     .justify_center()
@@ -1523,16 +1539,17 @@ impl FullscreenView {
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let (track, position) = self.context_menu.clone()?;
+        let (track, position, sheet) = self.context_menu.clone()?;
+        let menu = self.track_menu.for_track(&track, cx);
+        let popup = match sheet {
+            true => Popup::sheet(menu.scrollbar(self.sheet_scrollbar.clone())),
+            false => Popup::new(position, menu),
+        };
 
-        Some(
-            Popup::new(position, self.track_menu.for_track(&track, cx)).on_close(cx.listener(
-                |this, _, _, cx| {
-                    this.context_menu = None;
-                    cx.notify();
-                },
-            )),
-        )
+        Some(popup.on_close(cx.listener(|this, _, _, cx| {
+            this.context_menu = None;
+            cx.notify();
+        })))
     }
 
     /// The fullscreen leave button follows the idle spring and hands off to the player bar.
@@ -1610,13 +1627,14 @@ impl FullscreenView {
 
     /// How tall the bar along the bottom stands. The portrait artwork tab's
     /// bar carries a third row under the seek bar, so it stands a small
-    /// control and a gap taller than the narrow bar's strip; the pill, the
+    /// control and its gaps taller than the narrow bar's strip, with room
+    /// for the phone-sized transport; the pill, the
     /// dock zone and the page's foot all measure from this, so they move
     /// with it and the pill keeps floating over the bar.
     fn bar_height(&self, window: &Window, cx: &App) -> Pixels {
         let strip = PlayerBar::strip_height(window, cx);
         match portrait(window) && self.panel.is_none() {
-            true => strip + cx.theme().metrics.control_small + px(8.),
+            true => strip + cx.theme().metrics.control_small + px(16.),
             false => strip,
         }
     }
@@ -1713,7 +1731,7 @@ impl FullscreenView {
                                 let Some(track) = this.playback.read(cx).shown_track(cx) else {
                                     return;
                                 };
-                                this.open_context_menu(track, event.position(), cx);
+                                this.open_context_menu(track, event.position(), true, cx);
                                 cx.stop_propagation();
                             })),
                     ),
