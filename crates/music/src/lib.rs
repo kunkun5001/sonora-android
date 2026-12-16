@@ -30,6 +30,7 @@ pub use item_id::ItemId;
 mod track_id;
 pub use track_id::TrackId;
 pub mod trouble;
+pub mod universal;
 pub mod vault;
 
 use std::collections::{HashMap, HashSet};
@@ -969,10 +970,8 @@ pub trait Player: Send + Sync {
     /// to the account's other devices plays the track there so they see what comes next.
     fn within(&self, _collection: Option<&connect::Collection>) {}
 
-    /// Names the provider's songs the queue plays after the current track, in its own order, for
-    /// an engine whose service shows them to the account's other apps. It comes ahead of every
-    /// load and again whenever the queue changes, often with the same songs.
-    fn lineup(&self, _upcoming: Vec<connect::QueuedTrack>) {}
+    /// Shares the current queue ahead of a load and on later edits.
+    fn lineup(&self, _queue: connect::QueueWindow) {}
 
     /// Tells the engine how the queue repeats, for an engine whose service shows that to the
     /// account's other apps. The queue still decides what plays.
@@ -1244,6 +1243,14 @@ pub struct AccountChoice {
     pub detail: Option<String>,
 }
 
+/// One account or channel a stored sign-in can act as without signing in again, and whether it
+/// is the one in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub account: AccountChoice,
+    pub active: bool,
+}
+
 /// What the choices in a `SignInPrompt::Accounts` are, which decides how the picker asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountKind {
@@ -1503,6 +1510,19 @@ pub trait MusicProvider: Send + Sync {
     /// empty. It only stores the choice, so a live session applies it once it is rebuilt.
     fn choose_libraries(&self, _libraries: Vec<Library>) -> Result<()> {
         anyhow::bail!("this provider has no libraries")
+    }
+
+    /// Every account or channel the stored sign-in can act as without signing in again, such as
+    /// the channels of the Google accounts one browser session holds, with the one in use marked.
+    /// It reads what is stored and asks the service nothing. Empty for a sign-in that is one
+    /// identity.
+    fn identities(&self) -> Vec<Identity> {
+        Vec::new()
+    }
+    /// Keeps `id`, one of [`MusicProvider::identities`], as the identity the stored sign-in acts
+    /// as. It only stores the choice, so a live session applies it once it is rebuilt.
+    fn choose_identity(&self, _id: &str) -> Result<()> {
+        anyhow::bail!("this provider has no identities to choose from")
     }
 
     /// A factory for the provider's playback engine that can work without sign-in and scan,
