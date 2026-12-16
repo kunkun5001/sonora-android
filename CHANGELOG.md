@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Android offers SoundCloud, Jellyfin and Plex alongside the other services.
+
 ### Fixed
 
 - Android no longer crashes on a slow start while something is playing.
