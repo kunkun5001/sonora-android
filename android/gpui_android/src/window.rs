@@ -450,6 +450,27 @@ impl AndroidWindow {
         self.schedule_frame();
     }
 
+    /// Dispatch one wheel or thumbstick scroll step. Kotlin has already scaled the
+    /// Android scroll axes into physical pixels; positive `dy` is wheel up, which is
+    /// GPUI's sign too, so the delta passes through with only the density conversion.
+    pub fn handle_scroll(&self, x: f32, y: f32, dx: f32, dy: f32) {
+        let density = *self.scale_factor.borrow();
+        let position = gpui::point(gpui::px(x / density), gpui::px(y / density));
+        if let Some(callback) = self.on_input.borrow_mut().as_mut() {
+            callback(gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(dx / density),
+                    gpui::px(dy / density),
+                )),
+                modifiers: Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            }));
+        }
+        self.schedule_frame();
+    }
+
     /// The focused field's text and UTF-16 selection, for seeding Android's hidden editor.
     pub fn input_text_state(&self) -> Option<(String, usize, usize)> {
         let mut handler = self.input_handler.borrow_mut();

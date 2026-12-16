@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Android no longer crashes on a slow start while something is playing.
+- Android scrolls with the mouse wheel and the Quest thumbstick.
 
 ## [0.54.0] - 2026-12-15
 
