@@ -22,8 +22,9 @@ use crate::shared::transport::LikeButton;
 type OpenMenu<V> = fn(&mut V, Point<Pixels>, &mut Window, &mut Context<V>);
 
 /// Where the details stand, which decides where the heart sits and whether the title and
-/// artists are links. The heart always stands to the title's right, Spotify-style; only the
-/// fullscreen player pushes it to the row's right end.
+/// artists are links. The heart stands to the title's right in the bar, at the title
+/// row's right end in the fullscreen player, and outside this block altogether in the
+/// portrait mini player, beside its play button at the row's right end.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DetailsMode {
     /// The landscape player bar: title and artist links live, heart beside the title.
@@ -114,15 +115,14 @@ pub(crate) fn track_details<V: 'static>(
                     .size_full(),
             )
         })
-        // In the mini player the block around this opens the fullscreen player on click;
-        // the heart's own click must not bubble up into that.
-        .when(mode == DetailsMode::PortraitMini, |this| {
-            this.on_click(|_, _, cx| cx.stop_propagation())
-        })
         .when(explicit, |this| {
             this.child(div().flex_none().child(Badge::explicit()))
         })
-        .child(LikeButton::new(track, playback, cx));
+        // The mini player's heart stands beside its play button instead, so
+        // it never sits in the swipe's way between title and transport.
+        .when(mode != DetailsMode::PortraitMini, |this| {
+            this.child(LikeButton::new(track, playback, cx))
+        });
     let headline = match centered {
         true => {
             // Equal clearance on both sides keeps the title itself centered. Actions sit

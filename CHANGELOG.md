@@ -19,6 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Holding the portrait search tab opens search with the keyboard up.
 - Android back closes an open sheet or dialog, folds the fullscreen player, or
   steps one page back; at the root it still takes two presses to leave.
+- The portrait player opens and folds by scrubbing: the move follows the
+  finger both ways and decides when it lets go.
+- A sideways portrait swipe previews the track it will skip to.
 
 ### Changed
 
@@ -28,6 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beside its title instead.
 - A portrait sheet's submenus open as a page inside the sheet, with a back row.
 - Right-click and long-press menus rise as a bottom sheet in portrait.
+- The portrait mini player's heart and play button stand together at its
+  right end.
 
 ### Fixed
 

@@ -31,6 +31,10 @@ pub(crate) struct Transport {
     /// The portrait player's row: plain glyphs a step up, the play button
     /// largest, the way a phone player sets them.
     phone: bool,
+    /// Only the play and pause button, for the portrait mini player, where
+    /// a sideways swipe skips and the heart stands beside it at the row's
+    /// right end, the way a phone mini player sets them.
+    toggle_only: bool,
 }
 
 /// How large the portrait player's play button stands, and the glyphs around it.
@@ -103,6 +107,7 @@ impl Transport {
             big: false,
             compact: false,
             phone: false,
+            toggle_only: false,
         }
     }
 
@@ -123,6 +128,12 @@ impl Transport {
         self.compact = compact;
         self
     }
+
+    /// Draws only the play and pause button; see the field.
+    pub(crate) fn toggle_only(mut self, toggle_only: bool) -> Self {
+        self.toggle_only = toggle_only;
+        self
+    }
 }
 
 /// Why the transport is off while a Session waits for a song that cannot play here, and whether
@@ -138,18 +149,23 @@ impl RenderOnce for Transport {
         let (playback, big, compact, phone) = (&self.playback, self.big, self.compact, self.phone);
         let frosted = big && ambient::shown(cx);
         let waiting = waiting(cx);
+        let full = !compact && !self.toggle_only;
 
         div()
             .flex()
             .items_center()
             .when_else(phone, |this| this.gap_4(), |this| this.gap_2())
-            .when(!compact, |this| {
+            .when(full, |this| {
                 this.child(shuffle(playback, frosted, phone, cx))
             })
-            .child(previous(playback, frosted, phone, waiting.as_ref(), cx))
+            .when(!self.toggle_only, |this| {
+                this.child(previous(playback, frosted, phone, waiting.as_ref(), cx))
+            })
             .child(toggle(playback, big, frosted, phone, waiting.as_ref(), cx))
-            .child(next(playback, frosted, phone, waiting.as_ref(), cx))
-            .when(!compact, |this| {
+            .when(!self.toggle_only, |this| {
+                this.child(next(playback, frosted, phone, waiting.as_ref(), cx))
+            })
+            .when(full, |this| {
                 this.child(repeat(playback, frosted, phone, cx))
             })
     }

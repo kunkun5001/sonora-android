@@ -34,8 +34,11 @@ use crate::shared::menus::ItemMenu;
 use crate::shared::now_playing::{DetailsMode, track_details};
 use crate::shared::pins::Pinned as _;
 use crate::shared::seek::moved;
-use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellDrag, ShellSwap};
-use crate::shared::transport::Transport;
+use crate::shared::shell_swap::{
+    COVER_FLIGHT, Phase, SCRUB_COMMIT, SCRUB_SPAN, ShellDrag, ShellScrub, ShellSwap,
+};
+use crate::shared::track_preview::preview_track;
+use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume, volume_slider};
 
 const SEEK_MAX: f32 = 680.;
@@ -126,10 +129,9 @@ const SWIPE_SIDE_SPEED: f32 = 0.25;
 /// long press that opens the track menu instead.
 const SWIPE_TAP_SLOP: Pixels = px(8.);
 const SWIPE_LONG_PRESS: Duration = Duration::from_millis(500);
-/// The swipe distance the opening move is handed over as half made, matching
-/// the fullscreen pull's fade span, and how much of the block's travel the
-/// block itself shows while a swipe is under way.
-const SWIPE_HANDOVER_SPAN: f32 = 240.;
+/// How much of a sideways swipe's travel the block itself shows while the
+/// swipe is under way. An upward swipe shows through the shell scrub
+/// instead: the player itself opens under the finger.
 const SWIPE_FOLLOW: f32 = 0.5;
 /// How long after a swipe opens the player its release click is kept from
 /// counting as a tap on the mini player, which would fold it straight back.
@@ -218,6 +220,9 @@ pub(crate) struct PlayerBar {
     mini_swipe: Option<MiniSwipe>,
     mini_swiped: Option<Instant>,
     mini_back: Option<(Sprung, Sprung)>,
+    /// An upward swipe let go short of opening, springing the scrubbed
+    /// player shut again from where the finger left it.
+    mini_scrub_back: Option<Sprung>,
     /// Where the portrait mini player last drew, which a swipe has to start
     /// inside: the whole row answers, the way a phone mini player does, so
     /// where on the row the finger lands does not decide whether it moves.
@@ -302,6 +307,7 @@ impl PlayerBar {
             mini_swipe: None,
             mini_swiped: None,
             mini_back: None,
+            mini_scrub_back: None,
             mini_bounds: Rc::default(),
             heart_bounds: Rc::default(),
             transport_bounds: Rc::default(),
@@ -388,8 +394,9 @@ impl PlayerBar {
         };
         match swipe.axis {
             Some(MiniAxis::Side) => gpui::point(past(swipe.offset.x), Pixels::ZERO),
-            Some(MiniAxis::Up) => gpui::point(Pixels::ZERO, past(swipe.offset.y).max(-px(30.))),
-            None => Point::default(),
+            // Up, the shell scrub itself follows the finger; the block
+            // standing still under it is what the player opens over.
+            Some(MiniAxis::Up) | None => Point::default(),
         }
     }
 
@@ -437,6 +444,12 @@ impl PlayerBar {
                 _ => None,
             };
         }
+        // Locked up, the finger scrubs the opening move itself: the player
+        // stands as open as the swipe has come, and dragging back down
+        // closes it again before anything has been decided.
+        if swipe.axis == Some(MiniAxis::Up) {
+            ShellScrub::publish(up / px(1.) / SCRUB_SPAN, cx);
+        }
         cx.notify();
         true
     }
@@ -469,7 +482,15 @@ impl PlayerBar {
             }
         };
         if cancelled {
-            spring_back(self);
+            // A scrub cut short springs the player shut from where the
+            // finger left it, as a short release does.
+            match swipe.axis {
+                Some(MiniAxis::Up) => {
+                    let openness = (-swipe.offset.y / px(1.) / SCRUB_SPAN).clamp(0., 1.);
+                    self.mini_scrub_back = Some(Sprung::at(openness));
+                }
+                _ => spring_back(self),
+            }
             return true;
         }
         let wandered =
@@ -481,23 +502,30 @@ impl PlayerBar {
         match swipe.axis {
             Some(MiniAxis::Up) => {
                 let travel = -swipe.offset.y;
-                // A flick counts only while the finger is still moving up,
+                let openness = (travel / px(1.) / SCRUB_SPAN).clamp(0., 1.);
+                // Far enough open finishes the move; so does a flick,
+                // which counts only while the finger is still moving up,
                 // so an up-and-back wiggle does not open the player on its
-                // way down.
-                let flung = travel >= SWIPE_FLING
+                // way down. Anything shorter springs the scrub shut.
+                let flung = openness >= SCRUB_COMMIT
                     || (travel > SWIPE_TAP_SLOP
                         && travel / px(1.) / millis.max(1.) > SWIPE_FLICK
                         && swipe.velocity.y < 0.);
                 match flung {
                     true => {
-                        // The opening spring carries on from where the swipe
-                        // had got to, at the speed the finger was moving.
-                        let progress = (travel / px(1.) / SWIPE_HANDOVER_SPAN * 0.5).min(0.75);
-                        let speed = (-swipe.velocity.y * 1000. * 0.5 / SWIPE_HANDOVER_SPAN).max(0.);
-                        ShellDrag::hand_over(progress, speed, cx);
+                        // The opening spring carries on from where the
+                        // scrub had got to, at the speed the finger was
+                        // moving, so letting go changes nothing on screen.
+                        ShellScrub::clear(cx);
+                        let speed = (-swipe.velocity.y * 1000. / SCRUB_SPAN).max(0.);
+                        ShellDrag::hand_over(openness, speed, cx);
                         window.dispatch_action(Box::new(ToggleFullscreen), cx);
                     }
-                    false => spring_back(self),
+                    false => {
+                        let mut back = Sprung::at(openness);
+                        back.set_velocity(-swipe.velocity.y * 1000. / SCRUB_SPAN);
+                        self.mini_scrub_back = Some(back);
+                    }
                 }
             }
             Some(MiniAxis::Side) => {
@@ -527,6 +555,79 @@ impl PlayerBar {
             },
         }
         true
+    }
+
+    /// The track a sideways swipe is about to skip to, peeking in from the
+    /// side it will come from while the finger is still down: cover and
+    /// title at the row's end, fading and sliding in with the swipe. No
+    /// preview where the queue cannot say what is that way.
+    fn mini_preview(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let swipe = self
+            .mini_swipe
+            .as_ref()
+            .filter(|swipe| swipe.axis == Some(MiniAxis::Side))?;
+        let dx = swipe.offset.x / px(1.);
+        if dx.abs() <= SWIPE_TAP_SLOP / px(1.) {
+            return None;
+        }
+        let track = preview_track(&self.playback, dx < 0., cx)?;
+        let theme = cx.theme();
+        let shown = (dx.abs() / 120.).clamp(0., 1.);
+        let cover = Self::cover(window, cx);
+        // Left is the next track, which peeks in from the right; right is
+        // the one before, from the left.
+        let from_right = dx < 0.;
+        let slide = px((1. - shown)
+            * 48.
+            * match from_right {
+                true => 1.,
+                false => -1.,
+            });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .px_3()
+                .when_else(
+                    from_right,
+                    |this| this.justify_end(),
+                    |this| this.justify_start(),
+                )
+                .opacity(shown)
+                .layer_translate(gpui::point(slide, Pixels::ZERO))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rems(COVER_GAP))
+                        .max_w(gpui::relative(0.6))
+                        .min_w_0()
+                        .child(Artwork::new(track.cover.clone()).size(cover))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(track.name.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(theme.text(ui::Text::Small))
+                                        .text_color(theme.muted_foreground)
+                                        .child(SharedString::from(track.artists)),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Listens across the whole window while a swipe is under way, so it keeps
@@ -576,13 +677,6 @@ impl PlayerBar {
                             TouchPhase::Cancelled => this.mini_swipe_end(true, true, window, cx),
                         })
                         .unwrap_or(false);
-                    if event.phase != TouchPhase::Moved {
-                        log::info!(
-                            "mini swipe: phase={:?} claimed={claimed} at={:?}",
-                            event.phase,
-                            event.start_position
-                        );
-                    }
                     if claimed {
                         window.prevent_default();
                     }
@@ -773,6 +867,18 @@ impl PlayerBar {
         // way, sideways toward the track it will skip to or up toward the
         // fullscreen player, so the gesture shows before it fires. Let go
         // short, it springs back instead of snapping.
+        // A scrub let go short springs shut here, publishing each step so
+        // the root keeps drawing both shells by it until it lands.
+        if portrait && let Some(back) = self.mini_scrub_back.as_mut() {
+            let openness = back.follow(0., Springs::RESPONSIVE, 0.001, window, cx);
+            match openness <= 0.001 {
+                true => {
+                    self.mini_scrub_back = None;
+                    ShellScrub::clear(cx);
+                }
+                false => ShellScrub::publish(openness, cx),
+            }
+        }
         let swipe_follow = match self.mini_swipe.as_ref() {
             Some(swipe) => Self::mini_follow(swipe),
             None => match self.mini_back.as_mut() {
@@ -844,10 +950,7 @@ impl PlayerBar {
             false,
             mode,
             Self::menu_at,
-            match mode {
-                DetailsMode::PortraitMini => Some(self.heart_bounds.clone()),
-                _ => None,
-            },
+            None,
             cx,
         )
         .flex_1()
@@ -1641,20 +1744,25 @@ impl Render for PlayerBar {
         });
 
         let content = match (stacked, layout) {
-            // The portrait phone mini player, one row like a phone app's: cover,
-            // title and heart, then the transport, with a bare progress line along
-            // its foot that nothing grabs. The tools, volume and fullscreen buttons
-            // are not drawn at all, so nothing hidden answers a tap meant for the
-            // bottom tabs; volume, device choice and seeking live in the fullscreen
-            // player, which a tap on the cover and title block opens.
+            // The portrait phone mini player, one row like a phone app's: cover
+            // and title, then the heart and the play button at the row's right
+            // end, with a bare progress line along its foot that nothing grabs.
+            // Skipping is the sideways swipe, so no step buttons stand in the
+            // swipe's way. The tools, volume and fullscreen buttons are not
+            // drawn at all, so nothing hidden answers a tap meant for the
+            // bottom tabs; volume, device choice and seeking live in the
+            // fullscreen player, which a tap on the cover and title opens.
             _ if portrait => {
                 let bounds = self.mini_bounds.clone();
+                let heart = self.heart_bounds.clone();
                 let transport = self.transport_bounds.clone();
+                let shown = self.playback.read(cx).shown_track(cx);
+                let preview = self.mini_preview(window, cx);
                 base.relative()
                     .items_center()
                     .gap_2()
                     // A mouse swipe starts anywhere on the row the touch
-                    // tracker claims, the heart and transport excepted.
+                    // tracker claims, the heart and play button excepted.
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1667,19 +1775,36 @@ impl Render for PlayerBar {
                             .inset_0(),
                     )
                     .child(self.now_playing(Self::shows_track(window), window, cx))
+                    .children(preview)
                     .child(
                         div()
-                            .relative()
                             .flex()
+                            .flex_none()
                             .items_center()
+                            .gap_1()
                             .child(
-                                Transport::new(&self.playback)
-                                    .compact(Self::compact_transport(window)),
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .child(LikeButton::new(shown.as_ref(), &self.playback, cx))
+                                    .child(
+                                        canvas(move |at, _, _| heart.set(at), |_, _, _, _| {})
+                                            .absolute()
+                                            .inset_0(),
+                                    ),
                             )
                             .child(
-                                canvas(move |at, _, _| transport.set(at), |_, _, _, _| {})
-                                    .absolute()
-                                    .inset_0(),
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .child(Transport::new(&self.playback).toggle_only(true))
+                                    .child(
+                                        canvas(move |at, _, _| transport.set(at), |_, _, _, _| {})
+                                            .absolute()
+                                            .inset_0(),
+                                    ),
                             ),
                     )
                     .child(div().absolute().left_0().right_0().bottom_0().child(seek))

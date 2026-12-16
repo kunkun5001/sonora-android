@@ -84,6 +84,7 @@ pub struct Flight {
     shown: Option<Pixels>,
     spring: SpringConfig,
     transfer_spring: Option<SpringConfig>,
+    scrub: Option<f32>,
 }
 
 /// What a flight remembers between frames.
@@ -142,6 +143,7 @@ impl Flight {
             shown: None,
             spring: Springs::FLIGHT,
             transfer_spring: None,
+            scrub: None,
         }
     }
 
@@ -233,6 +235,17 @@ impl Flight {
     /// Moves within the current layout keep the regular spring.
     pub fn transfer_spring(mut self, spring: SpringConfig) -> Self {
         self.transfer_spring = Some(spring);
+        self
+    }
+
+    /// Drives the transfer by hand instead of by spring: `progress` 0 stands
+    /// the element where its counterpart was last seen (the one it lands
+    /// from or heads to), 1 stands it home. A finger scrubbing a shell move
+    /// sets this every frame, so the element follows the finger both ways;
+    /// letting go drops it and the spring carries on from the pose the
+    /// scrub left, which the course keeps.
+    pub fn scrubbed(mut self, progress: Option<f32>) -> Self {
+        self.scrub = progress.map(|progress| progress.clamp(0., 1.));
         self
     }
 }
@@ -358,17 +371,46 @@ impl Element for Flight {
                     Some(there) => (there.center() - bounds.center(), there.size.width / width),
                     None => (Point::default(), 1.),
                 };
-                if course.to != size {
+                // A scrub stands the element between its counterpart's place
+                // and home by the finger's progress, spring or no spring.
+                // The course is left standing at that pose, so the spring
+                // that takes over on release starts where the finger did.
+                let scrubbed = self
+                    .scrub
+                    .zip(heading.or(sighting))
+                    .filter(|_| width > Pixels::ZERO)
+                    .map(|(progress, anchor)| {
+                        let away = anchor.center() - bounds.center();
+                        let from = match scales {
+                            true => anchor.size.width / width,
+                            false => 1.,
+                        };
+                        let x = f32::from(away.x) * (1. - progress);
+                        let y = f32::from(away.y) * (1. - progress);
+                        let scale = from + (1. - from) * progress;
+                        course.x.jump(x);
+                        course.y.jump(y);
+                        course.scale.jump(scale);
+                        course.from = from;
+                        course.to = 1.;
+                        (x, y, scale)
+                    });
+                if course.to != size && scrubbed.is_none() {
                     course.from = course.scale.position();
                     course.to = size;
                 }
-                let x = course
-                    .x
-                    .follow(f32::from(home.x), spring, OFFSET_REST, window, cx);
-                let y = course
-                    .y
-                    .follow(f32::from(home.y), spring, OFFSET_REST, window, cx);
-                let scale = course.scale.follow(size, spring, SCALE_REST, window, cx);
+                let (x, y, scale) = match scrubbed {
+                    Some(pose) => pose,
+                    None => (
+                        course
+                            .x
+                            .follow(f32::from(home.x), spring, OFFSET_REST, window, cx),
+                        course
+                            .y
+                            .follow(f32::from(home.y), spring, OFFSET_REST, window, cx),
+                        course.scale.follow(size, spring, SCALE_REST, window, cx),
+                    ),
+                };
                 let zoom = Zoom {
                     now: scale,
                     from: course.from,

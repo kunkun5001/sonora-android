@@ -36,7 +36,7 @@ use crate::shared::menus::CardMenu;
 use crate::shared::overlay::{Overlay as _, Overlays};
 use crate::shared::playlist_editor::PlaylistEditor;
 use crate::shared::powerbar::{Powerbar, PowerbarEvent};
-use crate::shared::shell_swap::{Phase, ShellDrag, ShellSwap};
+use crate::shared::shell_swap::{Phase, ShellDrag, ShellScrub, ShellSwap};
 use crate::shared::shelved::routed;
 use crate::shared::smart_playlist::SmartPlaylistEditor;
 use crate::shared::soloist::SoloistSetup;
@@ -307,6 +307,11 @@ impl Root {
             this.reload(cx)
         })
         .detach();
+
+        // A finger scrubbing the shell move publishes how open the player
+        // stands; every step redraws both shells by it.
+        cx.observe_global::<ShellScrub>(|_, cx| cx.notify())
+            .detach();
 
         let library_view =
             cx.new(|cx| LibraryView::new(library.clone(), playback.clone(), window, cx));
@@ -1637,26 +1642,35 @@ impl Render for Root {
         // lets go as soon as what is left of it is under half a pixel.
         let zooming = self.fullscreen_hidden(window, cx);
         let left = self.fullscreen_left(window, cx);
-        let away = (zooming > 0. || left.is_some_and(|left| left > 0.))
+        // A finger scrubbing the move stands in for both springs: how open
+        // the player is comes from the finger, not from a clock, and both
+        // shells draw by it below whichever of them is the view.
+        let scrub = ShellScrub::openness(cx);
+        let away = (zooming > 0. || left.is_some_and(|left| left > 0.) || scrub.is_some())
             && self.shells.fullscreen.read(cx).cover_flies(window);
         // A player opening on its artwork tab below `Room::Wide` tucks the bar's cover away as
         // it fades in, and one closing from there brings it back as it fades out, so the player
         // bar under the fade moves along with the player's. The player is read only while it is
         // drawn, so a closed one redraws nothing when it changes.
-        let drawn = matches!(self.view, RootView::Fullscreen) || left.is_some();
+        let drawn = matches!(self.view, RootView::Fullscreen) || left.is_some() || scrub.is_some();
         let room = match drawn && self.shells.fullscreen.read(cx).tucks_cover(window) {
             false => 1.,
-            true => match self.view {
-                RootView::Fullscreen => zooming,
-                RootView::Workspace => left.map_or(1., |left| 1. - left),
+            true => match scrub {
+                Some(openness) => 1. - openness,
+                None => match self.view {
+                    RootView::Fullscreen => zooming,
+                    RootView::Workspace => left.map_or(1., |left| 1. - left),
+                },
             },
         };
-        let fade = 1. - zooming;
+        let fade = scrub.unwrap_or(1. - zooming);
         // The fullscreen button swaps in place for the whole move, the workspace's entrance
         // included, since that scrim would otherwise dim the player bar's button once it is back.
-        let swap = match self.view {
-            RootView::Fullscreen if zooming > 0. => Phase::Opening,
-            RootView::Workspace if left.is_some() || hidden > 0. => Phase::Closing,
+        let swap = match (self.view, scrub) {
+            (RootView::Workspace, Some(_)) => Phase::Opening,
+            (RootView::Fullscreen, Some(_)) => Phase::Closing,
+            (RootView::Fullscreen, None) if zooming > 0. => Phase::Opening,
+            (RootView::Workspace, None) if left.is_some() || hidden > 0. => Phase::Closing,
             _ => Phase::Settled,
         };
         let viewport = window.viewport_size();
@@ -1684,22 +1698,27 @@ impl Render for Root {
         // under the player, or the page and the lyrics sheet in the workspace. Every move between
         // the shells renders it whole, since a cached view would replay the opacity and zoom it
         // was cached under.
-        let settled = zooming == 0. && hidden == 0. && left.is_none();
-        let shell = match self.view {
-            RootView::Workspace if settled => self
-                .shells
-                .workspace
-                .clone()
-                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
-            RootView::Workspace => self.shells.workspace.clone().into_any_element(),
-            RootView::Fullscreen if settled => self
-                .shells
-                .fullscreen
-                .clone()
-                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
-            RootView::Fullscreen => self.shells.fullscreen.clone().into_any_element(),
+        let settled = zooming == 0. && hidden == 0. && left.is_none() && scrub.is_none();
+        // While a scrub runs the workspace is always the ground, whichever
+        // shell the view still names, and the player draws over it below.
+        let shell = match (self.view, scrub) {
+            (_, Some(_)) => self.shells.workspace.clone().into_any_element(),
+            (view, None) => match view {
+                RootView::Workspace if settled => self
+                    .shells
+                    .workspace
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RootView::Workspace => self.shells.workspace.clone().into_any_element(),
+                RootView::Fullscreen if settled => self
+                    .shells
+                    .fullscreen
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RootView::Fullscreen => self.shells.fullscreen.clone().into_any_element(),
+            },
         };
         let footing = match self.view {
             RootView::Workspace => self.shells.workspace.read(cx).footing(window, cx),
@@ -1764,7 +1783,16 @@ impl Render for Root {
                     .when(hidden > 0. && dissolving, |this| {
                         this.opacity(stacked(hidden, parted.background.a))
                     })
-                    .when(zooming > 0., |this| this.opacity(1. - zooming).occlude())
+                    .when(zooming > 0., |this| {
+                        this.opacity(1. - zooming)
+                            .occlude()
+                            // The rise a scrubbed opening was making, kept
+                            // so letting go does not jump the player up.
+                            .layer_translate(gpui::point(
+                                gpui::Pixels::ZERO,
+                                gpui::px(zooming * 24.),
+                            ))
+                    })
                     .when_some(zoom, |this, zoom| this.layer_scale(zoom))
                     .child(shell),
             )
@@ -1797,6 +1825,10 @@ impl Render for Root {
                             true => hidden,
                             false => left * left,
                         })
+                        .layer_translate(gpui::point(
+                            gpui::Pixels::ZERO,
+                            gpui::px((1. - left) * 24.),
+                        ))
                         .child(parting(
                             &parted,
                             bar,
@@ -1806,6 +1838,36 @@ impl Render for Root {
                                 // The root lays no page colour under a see-through workspace,
                                 // so the player brings its own as it fades.
                                 false => grounded.then_some(Ground::Page),
+                            },
+                            self.shells.fullscreen.clone(),
+                        )),
+                )
+            })
+            // A scrubbed player stands over the workspace as open as the
+            // finger has it: fading in as it rises the last of the way,
+            // its cover flying between the bar's place and its own by the
+            // same progress. Letting go hands the same pose to the springs
+            // above, so nothing jumps either way it decides.
+            .when_some(scrub, |this, openness| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .top(-bar)
+                        .opacity(openness)
+                        .layer_translate(gpui::point(
+                            gpui::Pixels::ZERO,
+                            gpui::px((1. - openness) * 24.),
+                        ))
+                        .child(parting(
+                            &theme,
+                            bar,
+                            radius,
+                            match ambient::shown(cx) {
+                                true => Some(Ground::Field(self.ambient.clone())),
+                                false => Some(Ground::Page),
                             },
                             self.shells.fullscreen.clone(),
                         )),

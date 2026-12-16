@@ -50,6 +50,7 @@ pub(crate) mod tag_editor;
 pub(crate) mod text;
 pub(crate) mod theme_miniature;
 pub(crate) mod track_card;
+pub(crate) mod track_preview;
 pub(crate) mod tracks;
 pub(crate) mod transport;
 pub(crate) mod trouble;

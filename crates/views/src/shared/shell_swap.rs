@@ -88,6 +88,50 @@ impl ShellDrag {
     }
 }
 
+/// How far a finger has to travel for a scrub to carry the shell move the
+/// whole way, in pixels: the pull's own fade span, so a full scrub and the
+/// fade it replaces agree on what "all the way" means.
+pub(crate) const SCRUB_SPAN: f32 = 240.;
+/// How open a scrub has to stand when the finger lets go for the move to
+/// finish rather than spring back, without a flick to say otherwise.
+pub(crate) const SCRUB_COMMIT: f32 = 0.35;
+
+/// A shell move a finger is scrubbing by hand: how open the fullscreen
+/// player stands, 0 for the workspace and its mini player, 1 for the
+/// player whole. The gesture that owns the finger publishes it as it
+/// moves, the root draws both shells by it, and the cover's flight reads
+/// it too, so the whole move follows the finger and reverses with it.
+/// Letting go clears it: the move then finishes or springs back on the
+/// springs the button move already uses, handed the progress made.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ShellScrub {
+    pub(crate) openness: f32,
+}
+
+impl Global for ShellScrub {}
+
+impl ShellScrub {
+    /// Publishes how open the scrub stands this frame.
+    pub(crate) fn publish(openness: f32, cx: &mut App) {
+        let scrub = Self {
+            openness: openness.clamp(0., 1.),
+        };
+        if cx.try_global::<Self>() != Some(&scrub) {
+            cx.set_global(scrub);
+        }
+    }
+
+    /// Ends the scrub, whichever way the finger decided.
+    pub(crate) fn clear(cx: &mut App) {
+        cx.remove_global::<Self>();
+    }
+
+    /// How open the scrub stands, when one is under way.
+    pub(crate) fn openness(cx: &App) -> Option<f32> {
+        cx.try_global::<Self>().map(|scrub| scrub.openness)
+    }
+}
+
 impl ShellSwap {
     /// Reads the transition, or its settled levels before the root first publishes it.
     pub(crate) fn global(cx: &App) -> Self {
