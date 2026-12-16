@@ -1,10 +1,15 @@
 use std::collections::HashMap;
+use std::panic::Location;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::Decorations;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, SharedString, Window, div, px};
+use gpui::{
+    AlignItems, AnyElement, App, Bounds, Display, Element, ElementId, GlobalElementId,
+    InspectorElementId, JustifyContent, LayoutId, SharedString, Style, Window, div, point, px,
+    relative,
+};
 use gpui::{
     AnyView, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Rems, Render,
@@ -18,11 +23,13 @@ use ui::{
 
 use crate::chrome::{SidebarRight, portrait};
 use crate::chrome::downloads::DownloadsButton;
-use crate::chrome::panels;
+use crate::chrome::panels::{self, Look};
+use crate::screens::search::SearchView;
 use crate::shared::cells;
 use crate::shared::marks::ProviderMark;
 use i18n::t;
-use input::Refresh;
+use input::{Refresh, ToggleSidebar};
+use music::Identity;
 use router::{Destination, Navigation, Screen, SettingsPage, navigate, open_settings};
 use state::{AppSettings, Item, ProviderInfo, Session, Shelf, Slot, Sonora, Source};
 
@@ -86,13 +93,13 @@ impl Default for TitleBarOptions {
 }
 
 pub(crate) enum TitleBarEvent {
-    ToggleSidebar,
     ToggleSidebarRight,
 }
 
 pub(crate) struct TitleBar {
     navigation: Entity<Navigation>,
     settings: Entity<AppSettings>,
+    search: Entity<SearchView>,
     options: TitleBarOptions,
     grabbed: bool,
     /// Set by a refresh and dropped once the page has its data or the user moves on, so the
@@ -115,7 +122,7 @@ pub(crate) struct TitleBar {
 impl EventEmitter<TitleBarEvent> for TitleBar {}
 
 impl TitleBar {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(search: Entity<SearchView>, cx: &mut Context<Self>) -> Self {
         let navigation = router::trail(cx);
         let settings = Sonora::global(cx).settings.clone();
 
@@ -125,6 +132,7 @@ impl TitleBar {
         })
         .detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.observe(&Sonora::global(cx).session.clone(), |_, _, cx| cx.notify())
             .detach();
         // Radio placed in the bar shows once there is a station.
@@ -138,6 +146,7 @@ impl TitleBar {
         Self {
             navigation,
             settings,
+            search,
             options: TitleBarOptions::default(),
             grabbed: false,
             busy: None,
@@ -206,7 +215,8 @@ impl TitleBar {
         let base = div()
             .id(SharedString::from(format!("titlebar-{}", slot.id())))
             .flex()
-            .flex_none()
+            .when(slot == Slot::TitleCenter, |this| this.min_w_0())
+            .when(slot != Slot::TitleCenter, |this| this.flex_none())
             .items_center()
             .gap(panels::spacing(window))
             .occlude()
@@ -217,11 +227,21 @@ impl TitleBar {
                 .children(tiles)
                 .into_any_element();
         }
+        // Portrait has its own search tab below, so a search field arranged into
+        // the title bar stays out of the narrow bar there.
         let drawn = panels::items(slot, cx)
             .into_iter()
+            .filter(|item| !portrait(window) || *item != Item::Search)
             .map(|item| {
                 let element = match item {
                     Item::Refresh => self.refresh(slot, turn, window, cx),
+                    Item::Search if panels::look(item, slot) != Look::Button => {
+                        let width = panels::field_width(cx);
+                        Some(
+                            self.search
+                                .update(cx, |search, cx| search.title_field(width, window, cx)),
+                        )
+                    }
                     item => panels::control(item, slot, slot.variant(), window, cx),
                 };
                 (item, element)
@@ -254,7 +274,9 @@ impl TitleBar {
             items.push(
                 MenuItem::new("toolbar-sidebar", t!("toolbar-sidebar"))
                     .checked(self.options.sidebar_open)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TitleBarEvent::ToggleSidebar))),
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleSidebar), cx)
+                    }),
             );
         }
         if let Some(open) = self
@@ -311,13 +333,14 @@ impl TitleBar {
     }
 
     /// Keeps one submenu state for every provider that keeps an account per server and has one,
-    /// and drops the states of providers that no longer do.
+    /// or whose sign-in reaches several accounts or channels, and drops the states of providers
+    /// that no longer do.
     fn keep_provider_menus(&mut self, cx: &App) {
         let kinds: Vec<&'static str> = Sonora::global(cx)
             .session
             .read(cx)
             .providers()
-            .filter(|info| info.spare || info.several)
+            .filter(|info| info.spare || info.several || info.identities.len() > 1)
             .map(|info| info.kind)
             .collect();
         self.providers.retain(|kind, _| kinds.contains(kind));
@@ -362,19 +385,31 @@ impl TitleBar {
             .map(|info| (info.kind, info.slug))
             .collect();
         // A provider with accounts on several servers opens a submenu of them, each under the
-        // name that tells it apart, and a way to add another. One with a single account switches
-        // at once, like any other provider.
+        // name that tells it apart, and a way to add another. A sign-in that reaches several
+        // accounts or channels lists those. One with a single account switches at once, like
+        // any other provider.
         let mut services: Vec<MenuItem> = Vec::new();
+        // a row that opens a submenu carries a tick and a chevron beside the provider's name
+        let mut submenus = false;
         for group in groups {
             let (kind, name) = (group[0].kind, group[0].name);
             let spare = spares
                 .iter()
                 .find(|(spared, _)| *spared == kind)
                 .map(|(_, slug)| *slug);
+            let channels: Vec<MenuItem> = group
+                .iter()
+                .filter(|info| info.identities.len() > 1)
+                .flat_map(|info| {
+                    info.identities
+                        .iter()
+                        .map(|identity| identity_item(&session, info.slug, identity, info.active))
+                })
+                .collect();
             let Some(state) = self
                 .providers
                 .get(kind)
-                .filter(|_| group.len() > 1)
+                .filter(|_| group.len() > 1 || !channels.is_empty())
                 .cloned()
             else {
                 services.extend(group.into_iter().map(|info| {
@@ -384,7 +419,7 @@ impl TitleBar {
                 continue;
             };
             let active = group.iter().any(|info| info.active);
-            let accounts = group.iter().map(|info| {
+            let accounts = group.iter().filter(|_| group.len() > 1).map(|info| {
                 let label = crate::shared::account_label(info)
                     .unwrap_or_else(|| SharedString::from(info.name));
                 switch_item(&session, info.slug, label, info.active)
@@ -400,6 +435,7 @@ impl TitleBar {
             let rule = add
                 .as_ref()
                 .map(|_| MenuItem::separator(SharedString::from(format!("account-{kind}-rule"))));
+            submenus = true;
             services.push(
                 MenuItem::new(SharedString::from(format!("account-{kind}-group")), name)
                     .icon(ProviderMark::of(kind).logo())
@@ -409,6 +445,7 @@ impl TitleBar {
                             .w(Picker::REGULAR)
                             .name(name)
                             .items(accounts)
+                            .items(channels)
                             .items(rule)
                             .items(add),
                         state,
@@ -438,7 +475,10 @@ impl TitleBar {
                 Picker::icon("account", &self.popovers, "icons/circle-user-round.svg")
                     .tooltip("tool-account")
                     .name(t!("tool-account"))
-                    .width(Picker::REGULAR)
+                    .width(match submenus {
+                        true => Picker::WIDE,
+                        false => Picker::REGULAR,
+                    })
                     .items(own)
                     .items(own_rule)
                     .items(services)
@@ -472,7 +512,7 @@ impl TitleBar {
             .bg(theme.border)
     }
 
-    fn toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toggle(&self) -> impl IntoElement {
         let icon = match self.options.sidebar_open {
             true => "icons/panel-left-close.svg",
             false => "icons/panel-left-open.svg",
@@ -492,7 +532,7 @@ impl TitleBar {
                     .icon(icon)
                     .tooltip("nav-sidebar")
                     .aria_expanded(self.options.sidebar_open)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TitleBarEvent::ToggleSidebar))),
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)),
             )
     }
 }
@@ -503,6 +543,7 @@ impl Render for TitleBar {
         panels::animate(window, cx);
         let turn = self.turn(window, cx);
         let start = self.items(Slot::TitleStart, turn, window, cx);
+        let center = self.items(Slot::TitleCenter, turn, window, cx);
         let end = self.items(Slot::TitleEnd, turn, window, cx);
         self.slots.settle();
         let menu = self.menu(window, cx);
@@ -616,7 +657,7 @@ impl Render for TitleBar {
                     .when(leading, |this| {
                         this.child(window_controls(true, traffic_light))
                     })
-                    .when(navigation && !portrait, |this| this.child(self.toggle(cx))),
+                    .when(navigation && !portrait, |this| this.child(self.toggle())),
             )
             .child(
                 div()
@@ -629,7 +670,11 @@ impl Render for TitleBar {
                     .when(dev_badge_shown(), |this| {
                         this.child(div().min_w_0().child(dev_badge()))
                     })
-                    .child(div().flex_1())
+                    .when_else(
+                        navigation,
+                        |this| this.child(Centred { child: center }),
+                        |this| this.child(div().flex_1()),
+                    )
                     .when(navigation, |this| {
                         this.child(
                             div()
@@ -798,6 +843,34 @@ fn switch_item(
         })
 }
 
+/// The account menu row that makes the sign-in of `slug` act as `identity`, one of its accounts
+/// or channels, and opens the start screen once that changes who is listening. It is ticked
+/// only while `slug` is the account in use.
+fn identity_item(
+    session: &Entity<Session>,
+    slug: &'static str,
+    identity: &Identity,
+    in_use: bool,
+) -> MenuItem {
+    let session = session.clone();
+    let id = identity.account.id.clone();
+    let switches = !identity.active;
+    MenuItem::new(
+        SharedString::from(format!("account-{slug}-{id}")),
+        identity.account.name.clone(),
+    )
+    .selected(in_use && identity.active)
+    .on_click(move |_, _, cx| {
+        let before = session.read(cx).provider_slug();
+        let switched = session.update(cx, |session, cx| session.switch_identity(slug, &id, cx));
+        match switched {
+            Ok(()) if switches || session.read(cx).provider_slug() != before => open_startup(cx),
+            Ok(()) => {}
+            Err(error) => log::warn!("account: cannot switch the {slug} account: {error:#}"),
+        }
+    })
+}
+
 /// The account menu's offline entry. Picking it with no music folder chosen asks for one first.
 fn offline_item(session: &Entity<Session>, active: bool) -> MenuItem {
     let session = session.clone();
@@ -816,4 +889,82 @@ fn offline_item(session: &Entity<Session>, active: bool) -> MenuItem {
                 }
             }
         })
+}
+
+/// The title bar's center slot. It fills the room between the side controls and draws its items
+/// at the middle of the window, or as near to it as that room allows. The shift is taken from the
+/// frame's own layout, so the items never lag a frame behind when the side controls change.
+/// It also tells the bars that room, which a field drawn there while they are arranged keeps to.
+/// While the bars are arranged it keeps room on either side for the ring the slot draws around a
+/// field.
+struct Centred {
+    child: AnyElement,
+}
+
+impl Element for Centred {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child = self.child.request_layout(window, cx);
+        let mut style = Style {
+            display: Display::Flex,
+            flex_grow: 1.,
+            flex_shrink: 1.,
+            flex_basis: relative(0.).into(),
+            align_items: Some(AlignItems::Center),
+            justify_content: Some(JustifyContent::Center),
+            ..Style::default()
+        };
+        style.min_size.width = px(0.).into();
+        (window.request_layout(style, [child], cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        panels::centre_room(bounds.size.width, window, cx);
+        let laid = window.layout_bounds(*child);
+        let inset = panels::centre_inset(window, cx);
+        let middle = window.pixel_snap((window.viewport_size().width - laid.size.width) / 2.);
+        let first = bounds.left() + inset;
+        let last = (bounds.right() - laid.size.width - inset).max(first);
+        let shift = window.pixel_snap(middle.clamp(first, last)) - laid.left();
+        window.with_element_offset(point(shift, Pixels::ZERO), |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _child: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
