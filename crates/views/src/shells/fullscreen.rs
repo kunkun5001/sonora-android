@@ -1938,7 +1938,15 @@ impl Render for FullscreenView {
             (true, true) => self.bar_height(window, cx),
             (true, false) => self.bar_height(window, cx) + pill + px(PILL_LIFT * 2.),
         };
-        let stack = theme.metrics.title_bar + rem * (COLUMN_GAP * 2.) + foot + meta;
+        // The portrait head floats over the top of the artwork tab too, so the
+        // cover is fitted below it the way a panel stands below it; on a short
+        // panel the cover gives up the room instead of sliding under the
+        // playing-from name.
+        let head = match portrait_cover {
+            true => theme.metrics.title_bar + theme.metrics.pad,
+            false => Pixels::ZERO,
+        };
+        let stack = theme.metrics.title_bar + rem * (COLUMN_GAP * 2.) + foot + meta + head;
         // The dock reserves the cap it clamps itself to while fading, and nothing at all once
         // it is hidden, which is the whole difference between the awake and the resting fit.
         let dock = match (narrow, split) {
@@ -2353,7 +2361,12 @@ impl Render for FullscreenView {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap_8();
+                    .gap_8()
+                    // The artwork tab centres its column below the portrait
+                    // head, matching the room a panel keeps under it.
+                    .when(portrait_cover, |this| {
+                        this.pt(theme.metrics.title_bar + theme.metrics.pad)
+                    });
                 // Children paint in order, so the reversed row lists the panel first and still
                 // stands the column on the left.
                 match over {
