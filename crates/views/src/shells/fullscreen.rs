@@ -135,7 +135,19 @@ const PULL_FLING: Pixels = px(45.);
 const PULL_FLICK: f32 = 0.11;
 /// The pull over which the player fades to `PULL_FAINT` as it is dragged down.
 const PULL_FADE: Pixels = px(240.);
-const PULL_FAINT: f32 = 0.55;
+const PULL_FAINT: f32 = 0.7;
+/// How far down the window a pull has to come for the player to stand fully shrunk
+/// toward the mini player, as a share of the window's height, and the scale it
+/// shrinks to there. The shrink is anchored at the foot's left, where the mini
+/// player's cover sits, so the cover travels down and toward its place there as
+/// the pull follows the finger, and letting go past the mark hands over to the
+/// cover's flight onto the mini player from a pose already headed that way.
+const PULL_SHRINK_SPAN: f32 = 0.6;
+const PULL_SHRUNK: f32 = 0.72;
+/// How much of the pull the player itself travels down while it shrinks; the rest
+/// of the finger's travel goes into the shrink, so the cover neither lags far
+/// behind the finger nor runs ahead of it toward the foot.
+const PULL_FOLLOW: f32 = 0.6;
 /// How close to its place a pulled player springing back has to come to count as landed.
 const PULL_REST: f32 = 0.1;
 /// How long after a pull ends its release click is kept from counting towards a
@@ -1318,17 +1330,16 @@ impl FullscreenView {
                     jam::stamp("strip-adder", &added, side, theme.background, window)
                 }));
         let cover = PlayerBar::tuck(cover, side, room, window);
-        let details = PlayerBar::shows_track(window)
-            .then(|| {
-                track_details(
-                    track,
-                    &self.playback,
-                    false,
-                    DetailsMode::Fullscreen,
-                    Self::menu_at,
-                    cx,
-                )
-            });
+        let details = PlayerBar::shows_track(window).then(|| {
+            track_details(
+                track,
+                &self.playback,
+                false,
+                DetailsMode::Fullscreen,
+                Self::menu_at,
+                cx,
+            )
+        });
         let sound = match PlayerBar::volume(window, cx) {
             Volume::Slider(width) => dozing(
                 volume_slider(
@@ -2414,11 +2425,18 @@ impl Render for FullscreenView {
                 |this| this.px_5(),
             )
             .pb(foot)
-            // Pulled down, the whole player stands below its place and fades as it goes,
-            // so letting go past the mark reads as folding it away.
+            // Pulled down, the whole player follows the finger part of the way while
+            // shrinking toward the mini player's cover at the foot's left and fading
+            // as it goes, so it reads as folding into the mini player under the
+            // finger. Paint only: layout and hitboxes stand where they were, and the
+            // pull hears its moves across the window either way.
             .when(pull_offset > Pixels::ZERO, |this| {
                 let faded = (pull_offset / PULL_FADE).clamp(0., 1.);
-                this.top(pull_offset)
+                let span = (viewport.height * PULL_SHRINK_SPAN).max(px(1.));
+                let shrunk = (pull_offset / span).clamp(0., 1.);
+                this.layer_translate(gpui::point(Pixels::ZERO, pull_offset * PULL_FOLLOW))
+                    .layer_scale(1. - (1. - PULL_SHRUNK) * shrunk)
+                    .layer_scale_origin(gpui::point(0.07, 1.))
                     .opacity(1. - (1. - PULL_FAINT) * faded)
             })
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {

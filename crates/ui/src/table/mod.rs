@@ -449,6 +449,9 @@ pub struct TableDelegate<S: TableSource> {
     /// Whether the columns were laid out for rows with room for a second line, so a change of
     /// row height lays them out again.
     stacks: bool,
+    /// Whether the columns were laid out for a portrait window, which keeps some of them
+    /// out, so turning the window lays them out again.
+    portrait: bool,
     selected: Option<usize>,
     anchor: Option<usize>,
     marked: HashSet<usize>,
@@ -488,6 +491,7 @@ impl<S: TableSource> TableDelegate<S> {
             &Layout::default(),
             &heads,
             &blank,
+            false,
         );
         let mut delegate = Self {
             source,
@@ -497,6 +501,7 @@ impl<S: TableSource> TableDelegate<S> {
             heads,
             measured: None,
             stacks: cx.theme().metrics.stacks,
+            portrait: false,
             selected: None,
             anchor: None,
             marked: HashSet::new(),
@@ -518,8 +523,11 @@ impl<S: TableSource> TableDelegate<S> {
 
     fn measure(&mut self, window: &Window, cx: &App) {
         let stacks = cx.theme().metrics.stacks;
-        if self.stacks != stacks {
+        let viewport = window.viewport_size();
+        let portrait = viewport.height > viewport.width;
+        if self.stacks != stacks || self.portrait != portrait {
             self.stacks = stacks;
+            self.portrait = portrait;
             self.relayout(cx);
         }
         let stamp = (
@@ -789,6 +797,7 @@ impl<S: TableSource> TableDelegate<S> {
             &self.layout,
             &self.heads,
             &blank,
+            self.portrait,
         );
     }
 

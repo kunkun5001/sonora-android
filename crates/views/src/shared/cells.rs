@@ -7,8 +7,9 @@ use std::time::Duration;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, HighlightStyle, Hsla, MouseButton, Pixels,
-    SharedString, Stateful, StyleRefinement, Task, Window, div, px, relative, rems, svg,
+    Animation, AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, HighlightStyle,
+    Hsla, MouseButton, Pixels, SharedString, Stateful, StyleRefinement, Task, Window, div, px,
+    relative, rems, svg,
 };
 use i18n::t;
 use music::features::AccountPages;
@@ -544,6 +545,83 @@ impl RenderOnce for LocalBadge {
     }
 }
 
+/// The bars a portrait row draws beside its title while it is the one in the player:
+/// three short bars rising and falling out of step while it plays, standing still at
+/// uneven heights while it is paused.
+#[derive(IntoElement)]
+struct EqualizerBars {
+    row: usize,
+    playing: bool,
+    color: Hsla,
+}
+
+/// One rise and fall of the bars, and how often it redraws. A phone's bars step rather
+/// than glide, and every redraw renders the page, so it keeps to a modest rate.
+const BARS_CYCLE: Duration = Duration::from_millis(900);
+const BARS_RATE: f32 = 20.;
+
+impl EqualizerBars {
+    fn new(row: usize, playing: bool, color: Hsla) -> Self {
+        Self {
+            row,
+            playing,
+            color,
+        }
+    }
+}
+
+impl RenderOnce for EqualizerBars {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            row,
+            playing,
+            color,
+        } = self;
+        // Each bar's resting share of the full height, and where in the cycle it starts.
+        let bars = [(0.55, 0.), (1., 0.37), (0.75, 0.71)];
+        let height = px(12.);
+        let draw = move |phase: f32| {
+            div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .gap(px(2.))
+                .h(height)
+                .children(bars.into_iter().map(move |(rest, offset)| {
+                    // A triangle wave per bar, so each rises and falls once a cycle.
+                    let at = (phase + offset) % 1.;
+                    let swing = 1. - (at * 2. - 1.).abs();
+                    let share = match playing {
+                        true => 0.3 + 0.7 * swing,
+                        false => rest,
+                    };
+                    div()
+                        .flex_none()
+                        .w(px(3.))
+                        .h(height * share)
+                        .rounded_full()
+                        .bg(color)
+                }))
+        };
+        let bars = div()
+            .id(("playing-bars", row))
+            .role(Role::Image)
+            .aria_label(t!("queue-now-playing"));
+        match playing && ui::motion::animates(cx) {
+            true => bars
+                .with_animation(
+                    ("playing-bars-cycle", row),
+                    Animation::new(BARS_CYCLE)
+                        .repeat_synced()
+                        .with_steps((BARS_CYCLE.as_secs_f32() * BARS_RATE).round() as usize),
+                    move |bars, phase| bars.child(draw(phase)),
+                )
+                .into_any_element(),
+            false => bars.child(draw(0.)).into_any_element(),
+        }
+    }
+}
+
 /// A track's title with its badges, and a second, smaller line under it when the table folded a
 /// column under the title.
 #[derive(IntoElement)]
@@ -556,6 +634,9 @@ pub(crate) struct TitleCell {
     under: Option<AnyElement>,
     status: Option<AnyElement>,
     liked: Option<AnyElement>,
+    /// Whether this row is the one in the player, and whether it is playing. Only a
+    /// portrait table draws it, as bars beside the title, its number column being gone.
+    playing: Option<bool>,
 }
 
 impl TitleCell {
@@ -569,7 +650,15 @@ impl TitleCell {
             under: None,
             status: None,
             liked: None,
+            playing: None,
         }
+    }
+
+    /// Marks the row as the one in the player: `Some(true)` while it plays, `Some(false)`
+    /// while it stands paused.
+    pub(crate) fn playing(mut self, playing: Option<bool>) -> Self {
+        self.playing = playing;
+        self
     }
 
     /// Draws the title from byte `at` on in `style`, as a subtitle.
@@ -609,7 +698,7 @@ impl TitleCell {
 }
 
 impl RenderOnce for TitleCell {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let row = self.cell.row;
         let value = self.value;
         let shown = ClippedText::new("text", value.clone()).quiet(self.cell.tipped);
@@ -641,10 +730,18 @@ impl RenderOnce for TitleCell {
                 .frame()
                 .when_some(color, |this, color| this.text_color(color)),
         };
+        // In portrait the number column that carried the playing note is gone, so the
+        // row says it is playing with bars at the head of its title, the phone way.
+        let viewport = window.viewport_size();
+        let bars = (viewport.height > viewport.width)
+            .then_some(self.playing)
+            .flatten()
+            .map(|playing| EqualizerBars::new(row, playing, cx.theme().primary));
         let top = top
             .flex()
             .items_center()
             .gap_1p5()
+            .children(bars)
             .child(text)
             .when_some(self.explicit, |this, label| {
                 this.child(

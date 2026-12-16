@@ -3,13 +3,16 @@ use ui::ActiveTheme as _;
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
-use std::time::Duration;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, Render, SharedString, Stateful, Task,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful,
+    Task, TouchDragEvent, TouchPhase,
 };
-use gpui::{Div, Window, div, px, rems};
+use gpui::{Div, Window, canvas, div, px, rems};
 use i18n::t;
 use input::ToggleFullscreen;
 use state::{
@@ -108,6 +111,25 @@ const SEEK_SPRING: Duration = Duration::from_millis(420);
 const SEEK_BOUNCE: f32 = 0.2;
 /// How close to open or shut the seek line's spring has to come to count as landed.
 const SEEK_REST: f32 = 1e-3;
+/// How far up the portrait mini player has to be swiped to open the fullscreen
+/// player, and how fast, in pixels per millisecond, a shorter swipe has to be:
+/// the fullscreen pull-down's own terms, mirrored.
+const SWIPE_FLING: Pixels = px(36.);
+const SWIPE_FLICK: f32 = 0.11;
+/// How long after a swipe opens the player its release click is kept from
+/// counting as a tap on the mini player, which would fold it straight back.
+const SWIPE_CLICK_GUARD: Duration = Duration::from_millis(500);
+
+/// A swipe up on the portrait mini player's cover and title block, measured from
+/// where the press went down. A touch swipe and a mouse swipe are told apart,
+/// since each hears only its own moves.
+struct MiniSwipe {
+    origin: Point<Pixels>,
+    began: Instant,
+    touch: bool,
+    /// Whether it already opened the player, so it fires once.
+    fired: bool,
+}
 
 /// How the bar draws its volume control.
 #[derive(Clone, Copy)]
@@ -158,6 +180,14 @@ pub(crate) struct PlayerBar {
     span: Option<Pixels>,
     /// Whether the pointer rests on the bar, which holds a floating island where it stands.
     held: bool,
+    /// A swipe up on the portrait mini player under way, and when one last opened
+    /// the fullscreen player, so its release click does not fold it back.
+    mini_swipe: Option<MiniSwipe>,
+    mini_swiped: Option<Instant>,
+    /// Where the portrait mini player's cover and title block last drew, which a
+    /// touch swipe has to start inside. The transport stands outside it, so a
+    /// swipe from there never opens the player over a button press.
+    mini_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// Says that the pointer came to rest on the bar or left it. The workspace holds a floating
@@ -231,7 +261,124 @@ impl PlayerBar {
             dwell: None,
             span: None,
             held: false,
+            mini_swipe: None,
+            mini_swiped: None,
+            mini_bounds: Rc::default(),
         }
+    }
+
+    /// Starts a swipe up on the portrait mini player at `position`. Answers
+    /// whether the swipe took the press: a touch has to land on the cover and
+    /// title block, a mouse press reaches the block only where nothing stands
+    /// over it.
+    fn mini_swipe_start(&mut self, position: Point<Pixels>, touch: bool, window: &Window) -> bool {
+        if !super::portrait(window) {
+            return false;
+        }
+        if touch && !self.mini_bounds.get().contains(&position) {
+            return false;
+        }
+        self.mini_swipe = Some(MiniSwipe {
+            origin: position,
+            began: Instant::now(),
+            touch,
+            fired: false,
+        });
+        true
+    }
+
+    /// Follows a swipe: far or fast enough up opens the fullscreen player at
+    /// once, under the finger, rather than waiting for the release. Answers
+    /// whether a swipe is under way and has travelled, for a touch to claim.
+    fn mini_swipe_move(
+        &mut self,
+        position: Point<Pixels>,
+        touch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(swipe) = self
+            .mini_swipe
+            .as_mut()
+            .filter(|swipe| swipe.touch == touch)
+        else {
+            return false;
+        };
+        let travel = swipe.origin.y - position.y;
+        if travel <= px(8.) {
+            return false;
+        }
+        if !swipe.fired {
+            let millis = swipe.began.elapsed().as_secs_f32() * 1000.;
+            let flung = travel >= SWIPE_FLING || travel / px(1.) / millis.max(1.) > SWIPE_FLICK;
+            if flung {
+                swipe.fired = true;
+                self.mini_swiped = Some(Instant::now());
+                window.dispatch_action(Box::new(ToggleFullscreen), cx);
+            }
+        }
+        true
+    }
+
+    /// Ends a swipe. A release short of opening falls through to the tap the
+    /// block already answers, so nothing is owed here but forgetting it.
+    fn mini_swipe_end(&mut self, touch: bool) -> bool {
+        self.mini_swipe
+            .take_if(|swipe| swipe.touch == touch)
+            .is_some()
+    }
+
+    /// Listens across the whole window while a swipe is under way, so it keeps
+    /// following the press off the mini player and ends wherever it is let go.
+    /// Touch does not become a mouse drag, so a finger or a Quest pinch is
+    /// claimed here as the fullscreen pull claims its own.
+    fn mini_swipe_tracker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved
+                            .update(cx, |this, cx| {
+                                this.mini_swipe_move(event.position, false, window, cx)
+                            })
+                            .ok();
+                    }
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        released
+                            .update(cx, |this, _| this.mini_swipe_end(false))
+                            .ok();
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let claimed = view
+                        .update(cx, |this, cx| match event.phase {
+                            TouchPhase::Started => {
+                                this.mini_swipe_start(event.start_position, true, window);
+                                false
+                            }
+                            TouchPhase::Moved => {
+                                this.mini_swipe_move(event.position, true, window, cx)
+                            }
+                            TouchPhase::Ended | TouchPhase::Cancelled => this.mini_swipe_end(true),
+                        })
+                        .unwrap_or(false);
+                    if claimed {
+                        window.prevent_default();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     /// Whether the pointer rests on the bar.
@@ -415,12 +562,34 @@ impl PlayerBar {
             .flex_1()
             .min_w_0()
             // The portrait mini player opens the fullscreen player from its cover and
-            // title block, the way a phone mini player does. The heart stops its own
-            // click from reaching here, and the transport and seek bar stand outside.
+            // title block, the way a phone mini player does: a tap, or a swipe up
+            // the tracker below follows. The heart stops its own click from
+            // reaching here, and the transport and seek bar stand outside.
             .when(portrait, |this| {
-                this.cursor_pointer().on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(ToggleFullscreen), cx)
-                })
+                let bounds = self.mini_bounds.clone();
+                this.relative()
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, _| {
+                            this.mini_swipe_start(event.position, false, window);
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        // The release of a swipe that already opened the player
+                        // clicks here too; it is not a tap asking to fold it back.
+                        let swiped = this
+                            .mini_swiped
+                            .is_some_and(|at| at.elapsed() < SWIPE_CLICK_GUARD);
+                        if !swiped {
+                            window.dispatch_action(Box::new(ToggleFullscreen), cx);
+                        }
+                    }))
+                    .child(
+                        canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
             })
             .child(Self::tuck(
                 self.artwork(window, cx),
@@ -438,9 +607,16 @@ impl PlayerBar {
             true => DetailsMode::PortraitMini,
             false => DetailsMode::Bar,
         };
-        track_details(shown.as_ref(), &self.playback, false, mode, Self::menu_at, cx)
-            .flex_1()
-            .min_w_0()
+        track_details(
+            shown.as_ref(),
+            &self.playback,
+            false,
+            mode,
+            Self::menu_at,
+            cx,
+        )
+        .flex_1()
+        .min_w_0()
     }
 
     fn menu_at(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
@@ -832,8 +1008,7 @@ impl PlayerBar {
         let theme = cx.theme();
         let layout = Self::layout(cx);
         let small = matches!(layout, PlayerBarLayout::Compact | PlayerBarLayout::Minimal);
-        let side = match small && !Self::stacked(window, layout) && !super::portrait(window)
-        {
+        let side = match small && !Self::stacked(window, layout) && !super::portrait(window) {
             true => theme.metrics.thumb,
             false => theme.metrics.row,
         };
@@ -1237,25 +1412,17 @@ impl Render for PlayerBar {
             // are not drawn at all, so nothing hidden answers a tap meant for the
             // bottom tabs; volume, device choice and seeking live in the fullscreen
             // player, which a tap on the cover and title block opens.
-            _ if portrait => base
-                .relative()
-                .items_center()
-                .gap_2()
-                .child(self.now_playing(Self::shows_track(window), window, cx))
-                .child(
-                    div().flex().items_center().child(
-                        Transport::new(&self.playback)
-                            .compact(Self::compact_transport(window)),
-                    ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .child(seek),
-                ),
+            _ if portrait => {
+                base.relative()
+                    .items_center()
+                    .gap_2()
+                    .child(self.now_playing(Self::shows_track(window), window, cx))
+                    .child(div().flex().items_center().child(
+                        Transport::new(&self.playback).compact(Self::compact_transport(window)),
+                    ))
+                    .child(div().absolute().left_0().right_0().bottom_0().child(seek))
+                    .child(self.mini_swipe_tracker(cx))
+            }
             (false, PlayerBarLayout::Centered) => base
                 .items_center()
                 // The island's pill is only as tall as the slim line lets it be, with no room

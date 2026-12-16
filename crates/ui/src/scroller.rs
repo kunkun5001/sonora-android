@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Axis, Div, ElementId, Entity, Interactivity, MouseButton, MouseMoveEvent,
-    Pixels, ScrollEvent, StyleRefinement, Window, div, px,
+    AnyElement, App, Axis, Div, ElementId, Entity, Global, Interactivity, MouseButton,
+    MouseMoveEvent, Pixels, ScrollEvent, StyleRefinement, WeakEntity, Window, div, px,
 };
 
 use crate::button::Button;
@@ -51,6 +51,31 @@ pub struct Scroller {
     keys: Option<Vec<usize>>,
     /// Chrome laid over the region where it stands rather than scrolled with the content.
     overlay: Option<AnyElement>,
+    /// Whether this region is the page's own scroll, the one a portrait tab re-tap
+    /// glides back to its top.
+    main_page: bool,
+}
+
+/// The scrollbar of the page on show, as its scroller last registered it. A portrait
+/// tab bar re-tapping its current tab glides this one back to the top; regions that
+/// are not the page (a queue, a sidebar) never register, so they are left alone.
+#[derive(Default)]
+struct MainPage(Option<WeakEntity<Scrollbar>>);
+
+impl Global for MainPage {}
+
+/// Glides the page on show back to its top, if one registered itself. Answers whether
+/// there was a page to glide.
+pub fn scroll_main_to_top(window: &mut Window, cx: &mut App) -> bool {
+    let Some(bar) = cx
+        .try_global::<MainPage>()
+        .and_then(|page| page.0.clone())
+        .and_then(|bar| bar.upgrade())
+    else {
+        return false;
+    };
+    bar.update(cx, |bar, _| bar.aim(Pixels::ZERO, window));
+    true
 }
 
 impl Scroller {
@@ -76,7 +101,15 @@ impl Scroller {
             keep: None,
             keys: None,
             overlay: None,
+            main_page: false,
         }
+    }
+
+    /// Marks this region as the page's own scroll, so a portrait tab re-tap can glide
+    /// it back to its top. The last marked region to draw is the page on show.
+    pub fn main_page(mut self) -> Self {
+        self.main_page = true;
+        self
     }
 
     /// Keeps what is at the top of the region in place when the region changes width and its
@@ -244,7 +277,11 @@ impl RenderOnce for Scroller {
             keep,
             keys,
             overlay,
+            main_page,
         } = self;
+        if main_page {
+            cx.default_global::<MainPage>().0 = Some(bar.downgrade());
+        }
         let hold = hold.filter(|_| owns_scroll);
         let key = |place: usize| match &keys {
             Some(keys) => keys.get(place).copied().unwrap_or(place),

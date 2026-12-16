@@ -232,7 +232,8 @@ impl KindName for Kind {
     }
 }
 
-/// The line under a hit's name, where every artist, owner and album links to its page.
+/// The line under a hit's name, where every artist, owner and album links to its page,
+/// plain text in portrait so a tap on the row cannot land on one instead.
 fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement {
     if let (Hit::Album(album), false) = (hit, compact) {
         return cards::released(
@@ -288,6 +289,9 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
                 muted,
             )
             .truncate()
+            // Plain text in portrait, as the artists beside it are, so a tap meant
+            // for the row cannot land on the album instead.
+            .unlinked_in_portrait()
             .on_click(|id, cx| navigate(Destination::Album(id), cx))
             .on_rest(|id, resting, cx| rest(Peek::Album(routed(&id)), Spot::Link, resting, cx)),
         ),

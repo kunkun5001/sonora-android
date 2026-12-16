@@ -21,8 +21,8 @@ pub(crate) trait ArtistLinks {
 
     /// The artists of a list row, linked as [`artists`](ArtistLinks::artists) links them
     /// except in a portrait window, where the names stand as plain text so a tap meant for
-    /// the row cannot land on an artist instead. The row's own menu still goes to the
-    /// artist, and a right click on a name still opens the artist's menu.
+    /// the row cannot land on an artist instead. A long press on a name opens the row's
+    /// own menu there, which still goes to the artist.
     fn listed_artists(
         id: impl Into<SharedString>,
         artists: &[ArtistRef],

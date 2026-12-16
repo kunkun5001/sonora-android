@@ -2,7 +2,7 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, Context, MouseButton, Render, Window, div, px, svg};
 use router::{Destination, LibraryTab, SettingsPage, navigate, trail};
-use ui::{ActiveTheme as _, Label, Text};
+use ui::{ActiveTheme as _, Label, Text, scroll_main_to_top};
 
 /// The portrait phone tab bar: Home, Search, Library and Services along the foot,
 /// under the mini player, over the fade the workspace lays along the page's foot.
@@ -131,6 +131,7 @@ impl Render for BottomTabs {
                     .children(
                         tabs.into_iter()
                             .map(|(id, icon, key, destination, active)| {
+                                let current = current.clone();
                                 let label = i18n::lookup(key, None);
                                 let ink = match active {
                                     true => theme.foreground,
@@ -149,8 +150,29 @@ impl Render for BottomTabs {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(move |_, _, cx: &mut App| {
-                                        navigate(destination.clone(), cx)
+                                    .on_click(move |_, window, cx: &mut App| {
+                                        // Re-tapping the tab on show glides its page back
+                                        // to the top, the phone way, instead of going
+                                        // nowhere. The library tab counts every library
+                                        // page as its own, so it scrolls the one on
+                                        // show rather than switching it for Songs; the
+                                        // services tab still goes to the services
+                                        // themselves from another settings page.
+                                        let retap = active
+                                            && (destination == current
+                                                || (matches!(
+                                                    current,
+                                                    Destination::Library(_) | Destination::History
+                                                ) && matches!(
+                                                    destination,
+                                                    Destination::Library(_)
+                                                )));
+                                        match retap {
+                                            true => {
+                                                scroll_main_to_top(window, cx);
+                                            }
+                                            false => navigate(destination.clone(), cx),
+                                        }
                                     })
                                     .child(
                                         div()
@@ -214,7 +236,13 @@ fn entry(
         })
         .text_color(ink)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx: &mut App| navigate(destination.clone(), cx))
+        .on_click(move |_, window, cx: &mut App| match active {
+            // The chip on show scrolls its page back to the top, as its tab does.
+            true => {
+                scroll_main_to_top(window, cx);
+            }
+            false => navigate(destination.clone(), cx),
+        })
         .child(
             svg()
                 .path(icons::path(icon))

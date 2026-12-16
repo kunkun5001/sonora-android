@@ -94,6 +94,9 @@ pub struct ColumnSpec<F: 'static> {
     /// Whether the column keeps its width when the table widens or narrows, as the length does.
     /// A drag on its own edge still resizes it.
     pub rigid: bool,
+    /// Whether the column stays out of the table while the window is taller than wide, as
+    /// a portrait phone shape is, where its room is worth more to the columns beside it.
+    pub portrait_hidden: bool,
 }
 
 impl<F: 'static> ColumnSpec<F> {
@@ -124,6 +127,15 @@ impl<F: Copy + 'static> ColumnSpec<F> {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
+        }
+    }
+
+    /// Keeps the column out of a portrait table. Landscape shows it as usual.
+    pub const fn hidden_in_portrait(&self) -> Self {
+        Self {
+            portrait_hidden: true,
+            ..*self
         }
     }
 
@@ -289,13 +301,16 @@ pub fn resolve<F: 'static>(
     layout: &Layout,
     heads: &[Pixels],
     blank: &[bool],
+    portrait: bool,
 ) -> Vec<Resolved<F>> {
     let available = (room - SLACK).max(MIN_TABLE);
     let head = |ix: usize| heads.get(ix).copied().unwrap_or_default();
     let mut visible = ordered(specs, layout)
         .into_iter()
         .filter(|(ix, spec)| {
-            !layout.hides(spec, metrics.stacks) && !blank.get(*ix).copied().unwrap_or(false)
+            !layout.hides(spec, metrics.stacks)
+                && !blank.get(*ix).copied().unwrap_or(false)
+                && !(portrait && spec.portrait_hidden)
         })
         .collect::<Vec<_>>();
     if visible.is_empty() {
@@ -727,6 +742,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Cover,
@@ -742,6 +758,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Title,
@@ -757,6 +774,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Artist,
@@ -772,6 +790,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Genre,
@@ -787,6 +806,7 @@ mod tests {
             optional: true,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Added,
@@ -802,6 +822,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
         ColumnSpec {
             field: Field::Length,
@@ -817,6 +838,7 @@ mod tests {
             optional: false,
             folds: false,
             rigid: false,
+            portrait_hidden: false,
         },
     ];
 
@@ -825,11 +847,19 @@ mod tests {
     }
 
     fn laid(room: Pixels, layout: &Layout) -> Vec<Resolved<Field>> {
-        resolve(SPECS, room, metrics(), layout, &[], &[])
+        resolve(SPECS, room, metrics(), layout, &[], &[], false)
     }
 
     fn headed(room: Pixels, heads: &[Pixels]) -> Vec<Resolved<Field>> {
-        resolve(SPECS, room, metrics(), &Layout::default(), heads, &[])
+        resolve(
+            SPECS,
+            room,
+            metrics(),
+            &Layout::default(),
+            heads,
+            &[],
+            false,
+        )
     }
 
     fn head_of(key: &str, width: Pixels) -> Vec<Pixels> {

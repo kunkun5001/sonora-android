@@ -122,7 +122,8 @@ impl InlineLinks {
 
     /// Leaves the names unlinked while the window is taller than wide, for a line inside a
     /// list row a tap is meant for: the names read as plain text and the tap reaches the
-    /// row. A right click still opens whatever `on_secondary` set. Landscape links as usual.
+    /// row. A right click or long press reaches the row too, so its menu opens rather
+    /// than the name's own. Landscape links as usual.
     pub fn unlinked_in_portrait(mut self) -> Self {
         self.portrait_plain = true;
         self
@@ -179,11 +180,11 @@ impl RenderOnce for InlineLinks {
         } = self;
         let viewport = window.viewport_size();
         let plain = portrait_plain && viewport.height > viewport.width;
-        // Unlinked, a name keeps only its right click: no navigation, no read-ahead and
-        // no pin to haul, so nothing about it takes the tap the row was meant to get.
+        // Unlinked, a name keeps nothing of its own: no navigation, no read-ahead, no
+        // pin to haul and no right-click menu, so a tap or long press on it reaches
+        // whatever holds the line, as one anywhere else on the row does.
         let handlers = match plain {
             true => Handlers {
-                secondary: handlers.secondary,
                 quiet: handlers.quiet,
                 ..Handlers::default()
             },

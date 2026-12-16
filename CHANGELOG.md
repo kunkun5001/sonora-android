@@ -10,11 +10,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Android offers SoundCloud, Jellyfin and Plex alongside the other services.
-- Pull the portrait player's cover down to fold it into the mini player.
+- Pull the portrait player's cover down to fold it into the mini player; it shrinks
+  toward the mini player under the finger as it goes.
+- Swipe the portrait mini player up to open the fullscreen player.
+- Re-tapping the portrait tab on show scrolls its page back to the top.
 
 ### Changed
 
-- Artist names in portrait track lists are plain text, not links.
+- Artist names in portrait track lists are plain text, not links, and a long press on
+  one opens the track's menu. Album names in portrait search results are plain too.
+- Portrait track lists drop the number column; the playing row shows animated bars
+  beside its title instead.
 - A portrait sheet's submenus open as a page inside the sheet, with a back row.
 - Right-click and long-press menus rise as a bottom sheet in portrait.
 

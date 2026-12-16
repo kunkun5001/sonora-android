@@ -30,7 +30,10 @@ const ALBUM_PLAYS: Pixels = px(108.);
 
 const COLUMN: ColumnSpec<TrackField> = ColumnSpec::filling(TrackField::Index);
 
-const INDEX: ColumnSpec<TrackField> = ColumnSpec::numbering(TrackField::Index, NUMBER);
+/// The row numbers, out of a portrait table: the room goes to the cover and title, and
+/// the playing row says so with bars beside its title instead.
+const INDEX: ColumnSpec<TrackField> =
+    ColumnSpec::numbering(TrackField::Index, NUMBER).hidden_in_portrait();
 
 const COVER: ColumnSpec<TrackField> = ColumnSpec::artwork(TrackField::Cover);
 

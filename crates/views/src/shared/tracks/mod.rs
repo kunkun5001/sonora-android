@@ -762,6 +762,7 @@ impl TrackSource {
             false => download_mark(cell, track, cx),
         };
         TitleCell::new(cell, track.name.clone())
+            .playing(self.now_playing(cell.row, cx))
             .when(!subtitle.is_empty(), |this| {
                 this.subtitle(title.len(), faint)
             })

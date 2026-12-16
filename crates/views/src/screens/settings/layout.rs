@@ -222,6 +222,7 @@ impl RenderOnce for SettingsFrame {
                 layout
                     .fade(
                         Scroller::new(self.id, &self.scrollbar)
+                            .main_page()
                             .bottom_inset(crate::chrome::Chrome::track_bottom(cx)),
                     )
                     .flex()

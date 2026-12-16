@@ -139,7 +139,9 @@ pub use response_graph::{
 };
 pub use response_sketch::ResponseSketch;
 pub use scrollbar::{MiddleScroll, RowMarker, Scrollbar, scrolled};
-pub use scroller::{MiddleScrolling, Scroller, perch_room, perched, return_to, return_top};
+pub use scroller::{
+    MiddleScrolling, Scroller, perch_room, perched, return_to, return_top, scroll_main_to_top,
+};
 pub use scrubber::{Scrubber, ScrubberState};
 pub use separator::Separator;
 pub use shield::Shield;
