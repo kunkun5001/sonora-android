@@ -307,11 +307,34 @@ impl PlayerBar {
     /// whether the swipe took the press: a touch has to land on the cover and
     /// title block, a mouse press reaches the block only where nothing stands
     /// over it, and neither starts on the heart, whose tap stays its own.
-    fn mini_swipe_start(&mut self, position: Point<Pixels>, touch: bool, window: &Window) -> bool {
+    fn mini_swipe_start(
+        &mut self,
+        position: Point<Pixels>,
+        touch: bool,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         if !super::portrait(window) {
             return false;
         }
-        if touch && !self.mini_bounds.get().contains(&position) {
+        // A sheet or menu over the mini player owns the touch, even where it
+        // lands on the block behind it; claiming it would eat the sheet's own
+        // scroll and taps. The tracker hears the whole window, so this check
+        // is what stands in for hit testing.
+        if touch && (ui::menu_open(cx) || crate::shared::menus::CardMenu::open(cx)) {
+            return false;
+        }
+        // The recorded block is the cover and title row; a finger landing a
+        // little above or below it still means the mini player, and the
+        // bounds can lag a layout shift by a frame, so the touch area grows
+        // a finger's worth vertically. The heart exclusion below still wins.
+        let bounds = self.mini_bounds.get();
+        if touch
+            && !(position.x >= bounds.left() - px(8.)
+                && position.x <= bounds.right() + px(8.)
+                && position.y >= bounds.top() - px(14.)
+                && position.y <= bounds.bottom() + px(14.))
+        {
             return false;
         }
         let heart = self.heart_bounds.get();
@@ -372,8 +395,8 @@ impl PlayerBar {
         let up = -dy;
         if swipe.axis.is_none() {
             swipe.axis = match (
-                up > SWIPE_TAP_SLOP && up > dx.abs() * 1.5,
-                dx.abs() > SWIPE_TAP_SLOP && dx.abs() > dy.abs() * 1.5,
+                up > SWIPE_TAP_SLOP && up > dx.abs() * 1.25,
+                dx.abs() > SWIPE_TAP_SLOP && dx.abs() > dy.abs() * 1.25,
             ) {
                 (true, _) => Some(MiniAxis::Up),
                 (_, true) => Some(MiniAxis::Side),
@@ -492,14 +515,17 @@ impl PlayerBar {
                             .ok();
                     }
                 });
+                // Capture, like the mouse path above: the claim is decided at
+                // the touch's start, and hearing it before any element under
+                // the finger keeps a bubble-phase stop from eating the swipe.
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
                     let claimed = view
                         .update(cx, |this, cx| match event.phase {
                             TouchPhase::Started => {
-                                this.mini_swipe_start(event.start_position, true, window)
+                                this.mini_swipe_start(event.start_position, true, window, cx)
                             }
                             TouchPhase::Moved => {
                                 this.mini_swipe_move(event.position, true, window, cx)
@@ -731,8 +757,8 @@ impl PlayerBar {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, _| {
-                            this.mini_swipe_start(event.position, false, window);
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.mini_swipe_start(event.position, false, window, cx);
                         }),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {

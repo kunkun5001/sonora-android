@@ -222,11 +222,19 @@ class SonoraBridge(
                     "touch down id=$id tool=${event.getToolType(index)} " +
                         "x=${event.getX(index)} y=${event.getY(index)}",
                 )
-                nativeTouch(
+                val claimed = nativeTouch(
                     id.toLong(), 0, event.getX(index), event.getY(index),
                     event.getPressure(index),
                 )
-                armLongPress(id, event.getX(index), event.getY(index))
+                // A touch a drag listener already claimed (mini swipe, cover
+                // pull, scrubber) is a gesture, not a held press: arming the
+                // timer would cancel it into a right click if the finger
+                // rests a beat before moving, which read as swipes randomly
+                // not firing. The mini player opens its own menu on a held
+                // release, so nothing is lost there.
+                if (!claimed) {
+                    armLongPress(id, event.getX(index), event.getY(index))
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 disarmLongPress()
@@ -575,7 +583,8 @@ class SonoraBridge(
     private external fun nativeSurfaceChanged(surface: Surface, width: Int, height: Int, density: Float)
     private external fun nativeSurfaceDestroyed()
     private external fun nativeInsets(l: Float, t: Float, r: Float, b: Float, ime: Float)
-    private external fun nativeTouch(id: Long, phase: Int, x: Float, y: Float, force: Float)
+    /** Answers whether a drag listener claimed the touch at its start. */
+    private external fun nativeTouch(id: Long, phase: Int, x: Float, y: Float, force: Float): Boolean
     private external fun nativeRightClick(x: Float, y: Float)
     private external fun nativeScroll(x: Float, y: Float, dx: Float, dy: Float)
     private external fun nativeSeedTextInput(): Boolean

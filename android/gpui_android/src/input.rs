@@ -37,6 +37,12 @@ impl TouchRouter {
         self.last.get().unwrap_or(Point::default())
     }
 
+    /// Forget the resting point once a touch ends: there is no pointer left
+    /// over the window, and a stale point would keep hover alive there.
+    pub fn clear(&self) {
+        self.last.set(Some(point(px(-100.), px(-100.))));
+    }
+
     /// Build a `TouchEvent` from one Android pointer sample.
     ///
     /// `density` matters: Android reports physical pixels, GPUI lays out in logical px, and

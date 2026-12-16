@@ -123,6 +123,32 @@ thread_local! {
     /// The mark of the dialog rendered last. Dialogs render in the order they stack, so the one
     /// holding this mark is the topmost.
     static LATEST: Cell<u64> = const { Cell::new(0) };
+    /// The topmost dialog's dismiss, for system back, which has no keystroke
+    /// for the escape guard to intercept. Cleared when that dismiss runs.
+    static LATEST_DISMISS: RefCell<Option<(u64, Dismiss)>> = const { RefCell::new(None) };
+}
+
+/// Closes the topmost dialog, if one is open, the way escape would. Answers
+/// whether there was one, so system back can claim the press only when it
+/// visibly did something. A menu over the dialog is the caller's to close
+/// first, as with escape.
+pub fn dismiss_dialog(window: &mut Window, cx: &mut App) -> bool {
+    let dismiss = LATEST_DISMISS.with(|latest| {
+        let mut latest = latest.borrow_mut();
+        match latest.as_ref() {
+            Some((mark, _)) if *mark == LATEST.with(Cell::get) => {
+                latest.take().map(|(_, dismiss)| dismiss)
+            }
+            _ => None,
+        }
+    });
+    match dismiss {
+        Some(dismiss) => {
+            dismiss(&(), window, cx);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Closes a dialog on escape, wherever the key focus is. It lives in the dialog's element state,
@@ -302,12 +328,21 @@ impl RenderOnce for Modal {
             submit,
             close_button,
         } = self;
+        // However the dialog closes through its dismiss, it stops being the
+        // one back would close; a stale entry would swallow a press.
+        let dismiss = dismiss.map(|dismiss| -> Dismiss {
+            Rc::new(move |_, window, cx| {
+                LATEST_DISMISS.with(|latest| *latest.borrow_mut() = None);
+                dismiss(&(), window, cx);
+            })
+        });
         let outside = dismiss.clone();
         let mark = LATEST.with(|latest| {
             latest.set(latest.get() + 1);
             latest.get()
         });
         if let Some(dismiss) = dismiss.clone() {
+            LATEST_DISMISS.with(|latest| *latest.borrow_mut() = Some((mark, dismiss.clone())));
             let window_id = window.window_handle().window_id();
             let guard = window.use_keyed_state(
                 ElementId::NamedChild(Arc::new(id.clone()), "escape".into()),

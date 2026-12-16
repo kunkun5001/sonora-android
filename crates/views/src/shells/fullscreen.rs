@@ -910,10 +910,13 @@ impl FullscreenView {
     /// panel over the cover and no menu over the player. The lyrics and queue tabs keep
     /// their own scrolling and rows, and landscape keeps the leave button.
     fn pullable(&self, window: &Window, cx: &App) -> bool {
-        // Asleep, a press only wakes the controls, as it does everywhere else here.
+        // Not gated on awake: the controls sleep after a second idle, and a
+        // swipe that starts asleep is still a swipe. Requiring awake ate
+        // the first drag after every pause, which read as swipes randomly
+        // not firing; the pull wakes the controls instead (see pull_start).
+        // A tap still only wakes, through the dormant layer.
         portrait(window)
             && self.panel.is_none()
-            && self.awake
             && self.context_menu.is_none()
             && !self.volume.held
             && !self.sessions.read(cx).open()
@@ -959,6 +962,9 @@ impl FullscreenView {
                 return false;
             }
         }
+        // The drag wakes the controls and holds them, as a press does, so a
+        // swipe that started asleep shows what it is doing.
+        self.press(cx);
         self.pull_back = None;
         self.pull_back_side = None;
         self.pull_held = None;
@@ -999,8 +1005,8 @@ impl FullscreenView {
         let dy = position.y - pull.origin.y;
         if pull.axis.is_none() {
             pull.axis = match (
-                dy > PULL_LOCK && dy > dx.abs() * 1.5,
-                dx.abs() > PULL_LOCK && dx.abs() > dy.abs() * 1.5,
+                dy > PULL_LOCK && dy > dx.abs() * 1.25,
+                dx.abs() > PULL_LOCK && dx.abs() > dy.abs() * 1.25,
             ) {
                 (true, _) => Some(PullAxis::Down),
                 (_, true) => Some(PullAxis::Side),
@@ -1156,8 +1162,10 @@ impl FullscreenView {
                             .ok();
                     }
                 });
+                // Capture, like the mouse path above, so the claim at the
+                // touch's start cannot be eaten by a bubble-phase stop.
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
                     let claimed = view

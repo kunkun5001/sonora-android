@@ -79,9 +79,8 @@ class MainActivity : ComponentActivity() {
         nativeInit(bridge, this)
         nativeOnLifecycle(NativePhase.FOREGROUND.ordinal)
 
-        // System back never navigates: forward and back inside the app are the in-app
-        // sideways gestures, so back only leaves, and only on a second press. See
-        // registerBackCallback.
+        // System back goes to the app first (sheet, fullscreen, page), and only
+        // at the root does it leave, on a second press. See registerBackCallback.
         registerBackCallback()
     }
 
@@ -102,15 +101,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Back takes two presses to leave, from any screen: the first only says so, a second
-     * inside [BACK_EXIT_WINDOW_MS] finishes. Sheets and menus do not close on back either;
-     * they have their own dismiss gestures, and back meaning one thing everywhere is the
-     * point. The keyboard still takes the first back for itself, as Android routes that
-     * through the IME before it reaches this dispatcher.
+     * Back is the app's first: Rust closes an open sheet or menu, leaves the
+     * fullscreen player, or steps one page back, in that order. Only at the
+     * root, where nothing claims it, does back leave — and then it takes two
+     * presses: the first only says so, a second inside [BACK_EXIT_WINDOW_MS]
+     * finishes. The keyboard still takes the first back for itself, as Android
+     * routes that through the IME before it reaches this dispatcher.
      */
     private fun registerBackCallback() {
         val callback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (nativeOnBack()) {
+                    lastBackAt = 0L
+                    backToast?.cancel()
+                    return
+                }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastBackAt <= BACK_EXIT_WINDOW_MS) {
                     backToast?.cancel()
@@ -207,6 +212,9 @@ class MainActivity : ComponentActivity() {
     private external fun nativeOnTrimMemory(level: Int)
     private external fun nativeOnConfigurationChanged(density: Float, night: Boolean, refresh: Float)
     private external fun nativeShutdown()
+
+    /** Asks Rust to take a back press; true when it did, false at the root. */
+    private external fun nativeOnBack(): Boolean
 
     /** Mirrors `AppLifecyclePhase` in the GPUI fork. Keep the order in sync. */
     enum class NativePhase {

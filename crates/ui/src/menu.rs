@@ -932,6 +932,12 @@ impl RenderOnce for Menu {
         let dismiss = dismiss.map(|dismiss| -> Close {
             let searches = searches.clone();
             Rc::new(move |_, window, cx| {
+                // However the menu closes, it is no longer waiting for escape
+                // or back to close it; a stale armed close would swallow the
+                // next press and do nothing visible.
+                if let Some(escape) = cx.try_global::<Escape>() {
+                    escape.0.borrow_mut().take();
+                }
                 release(&searches, window, cx);
                 dismiss(&(), window, cx);
             })
@@ -1789,7 +1795,23 @@ fn step(
 
 /// Whether a menu is open and waiting for escape to close it, so a dialog under it leaves that
 /// escape to the menu.
-pub(crate) fn menu_open(cx: &App) -> bool {
+pub fn menu_open(cx: &App) -> bool {
     cx.try_global::<Escape>()
         .is_some_and(|escape| escape.0.borrow().is_some())
+}
+
+/// Closes the open menu or sheet, if one is waiting, the way escape would.
+/// Answers whether there was one, so system back can claim the press only
+/// when it visibly did something.
+pub fn dismiss_menu(window: &mut Window, cx: &mut App) -> bool {
+    let close = cx
+        .try_global::<Escape>()
+        .and_then(|escape| escape.0.borrow_mut().take());
+    match close {
+        Some(close) => {
+            close(&(), window, cx);
+            true
+        }
+        None => false,
+    }
 }

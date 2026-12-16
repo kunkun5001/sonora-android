@@ -17,7 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   right goes to the track before, never back to this one's start.
 - Re-tapping the portrait tab on show scrolls its page back to the top.
 - Holding the portrait search tab opens search with the keyboard up.
-- Android back takes two presses to leave, from any screen.
+- Android back closes an open sheet or dialog, folds the fullscreen player, or
+  steps one page back; at the root it still takes two presses to leave.
 
 ### Changed
 
@@ -37,6 +38,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The portrait player's cover no longer slides under the playing-from name on a short panel.
 - A local song's cover no longer stays a placeholder beside the lyrics or queue when its small copy failed to load once.
 - The Android notification shows a local song's own cover, not its album's.
+- Portrait swipes no longer drop the first drag after a pause, a held start, or
+  a quick open-and-fold; the sleeping controls wake under the swipe instead.
+- Touch no longer leaves a mouse-hover highlight on the row under the finger.
 
 ## [0.54.0] - 2026-12-15
 

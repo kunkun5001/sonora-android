@@ -304,17 +304,16 @@ pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeTouch(
     x: jfloat,
     y: jfloat,
     force: jfloat,
-) {
+) -> jboolean {
     let phase = match phase {
         0 => TouchPhase::Started,
         1 => TouchPhase::Moved,
         2 => TouchPhase::Ended,
         3 => TouchPhase::Cancelled,
-        _ => return,
+        _ => return false as jboolean,
     };
-    with_window_mut(|window| {
-        window.handle_touch(pointer_id, phase, x, y, force);
-    });
+    with_window_mut(|window| window.handle_touch(pointer_id, phase, x, y, force))
+        .unwrap_or(false) as jboolean
 }
 
 /// Called from `SonoraBridge` when a touch is held long enough to mean a right click.
@@ -400,15 +399,15 @@ pub extern "C" fn Java_dev_sonora_android_MainActivity_nativeOnLifecycle(
     });
 }
 
-/// Called from `MainActivity.onBackPressed` — user pressed back button.
+/// Called from `MainActivity`'s back callback — user pressed the system back
+/// button or edge gesture. Answers whether the app handled it; unhandled
+/// means the root, where Kotlin's two-press exit takes over.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_dev_sonora_android_MainActivity_nativeOnBack(
     _raw_env: *mut JNIEnv,
     _class: jobject,
-) {
-    with_window_mut(|window| {
-        window.handle_back();
-    });
+) -> jboolean {
+    with_window_mut(|window| window.handle_back()).unwrap_or(false) as jboolean
 }
 
 /// Called from `MainActivity.onTrimMemory` — Android requesting memory free.

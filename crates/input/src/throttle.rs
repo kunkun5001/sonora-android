@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
-use gpui::{Action, App, DispatchPhase, Global, MouseDownEvent, Window, canvas};
+use gpui::{
+    Action, App, DispatchPhase, Global, MouseDownEvent, TouchDragEvent, TouchPhase, Window, canvas,
+};
 
 use crate::{
     ToggleFullscreen, ToggleLyrics, TogglePowerbar, ToggleQueue, ToggleSidebar,
@@ -60,6 +62,16 @@ pub trait Throttle: InteractiveElement + ParentElement + Sized {
                     |_, _, window, _| {
                         window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
+                                cx.default_global::<Presses>().release();
+                            }
+                        });
+                        // A touch swipe toggles fullscreen without any mouse
+                        // press, so two quick swipes (open, fold straight
+                        // back) read as a held key's repeat and the second
+                        // was dropped. A touch starting is a new press too.
+                        window.on_mouse_event(|event: &TouchDragEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && event.phase == TouchPhase::Started
+                            {
                                 cx.default_global::<Presses>().release();
                             }
                         });

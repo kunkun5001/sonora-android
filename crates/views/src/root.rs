@@ -33,7 +33,7 @@ use crate::screens::settings::SettingsHeader;
 use crate::shared::ambient::{self, Ambient};
 use crate::shared::confirm::Confirm;
 use crate::shared::menus::CardMenu;
-use crate::shared::overlay::Overlays;
+use crate::shared::overlay::{Overlay as _, Overlays};
 use crate::shared::playlist_editor::PlaylistEditor;
 use crate::shared::powerbar::{Powerbar, PowerbarEvent};
 use crate::shared::shell_swap::{Phase, ShellDrag, ShellSwap};
@@ -148,6 +148,22 @@ impl Dialogs {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// Whether any of them is open, so back knows a dialog dismiss is real
+    /// and not a stale registration from one that already closed itself.
+    fn any_open(&self, window: &Window, cx: &App) -> bool {
+        self.playlist_editor.read(cx).open(window, cx)
+            || self.smart_playlist_editor.read(cx).open(window, cx)
+            || self.station_editor.read(cx).open(window, cx)
+            || self.tag_editor.read(cx).open(window, cx)
+            || self.confirm.read(cx).open(window, cx)
+            || self.widevine.read(cx).open(window, cx)
+            || self.soloist.read(cx).open(window, cx)
+            || self.jam_join.read(cx).open(window, cx)
+            || self.jam_code.read(cx).open(window, cx)
+            || self.session_join.read(cx).open(window, cx)
+            || self.session_code.read(cx).open(window, cx)
     }
 }
 
@@ -776,6 +792,71 @@ impl Root {
             Destination::Customize => customize::done(cx),
             _ => {}
         }
+    }
+
+    /// System back (Android button or edge gesture), in the order a phone
+    /// player answers it: an open sheet, menu or dialog closes, then the
+    /// fullscreen player folds to the mini player, then the page history
+    /// steps back one. At the root nothing here acts and the press stays
+    /// unclaimed, which is Kotlin's cue for its two-press exit. The keyboard
+    /// takes back before it ever reaches this. Escape keeps its own meaning
+    /// above; this never runs on desktop, where nothing sends the gesture.
+    fn handle_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if ui::dismiss_menu(window, cx) {
+            return true;
+        }
+        let dialog_open = self.dialogs.any_open(window, cx)
+            || self.jam_invite.read(cx).open(window, cx)
+            || self.theme_invite.read(cx).open(window, cx);
+        if dialog_open && ui::dismiss_dialog(window, cx) {
+            return true;
+        }
+        if self.powerbar.read(cx).open(window, cx) {
+            self.powerbar
+                .update(cx, |powerbar, cx| powerbar.close(window, cx));
+            return true;
+        }
+        if self.signing_in {
+            return false;
+        }
+        if let RootView::Fullscreen = self.view {
+            back(cx);
+            return true;
+        }
+        if router::trail(cx).read(cx).can_go_back() {
+            back(cx);
+            return true;
+        }
+        false
+    }
+
+    /// Hears system back wherever it lands. The element `on_back_gesture`
+    /// always claims the press, which would hide the root from Kotlin's
+    /// two-press exit, so this claims by hand only when `handle_back` acted.
+    fn back_listener(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let root = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |event: &gpui::BackGestureEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || event.phase != gpui::BackGesturePhase::Committed
+                    {
+                        return;
+                    }
+                    let handled = root
+                        .update(cx, |this, cx| this.handle_back(window, cx))
+                        .unwrap_or(false);
+                    if handled {
+                        window.prevent_default();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
     }
 
     fn options(&self, cx: &Context<Self>) -> TitleBarOptions {
@@ -1843,6 +1924,7 @@ impl Render for Root {
             .on_action(
                 cx.listener(|this, _: &ShowMembers, _, cx| this.reveal_side(SideTab::Members, cx)),
             )
+            .child(self.back_listener(cx))
             // The background image lies under all of it and takes the page colour over itself.
             .when(backed, |this| {
                 this.child(

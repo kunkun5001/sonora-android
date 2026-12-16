@@ -393,6 +393,9 @@ impl AndroidWindow {
     }
 
     /// Dispatch one Android pointer sample into GPUI's touch pipeline.
+    /// Answers whether a listener claimed the touch drag at its start, so the
+    /// Kotlin long-press timer can leave a claimed drag (a swipe, a scrubber)
+    /// alone instead of cancelling it into a right click mid-gesture.
     pub fn handle_touch(
         &self,
         pointer_id: i64,
@@ -400,7 +403,7 @@ impl AndroidWindow {
         x: f32,
         y: f32,
         force: f32,
-    ) {
+    ) -> bool {
         let density = *self.scale_factor.borrow();
         if matches!(phase, gpui::TouchPhase::Started | gpui::TouchPhase::Ended) {
             log::info!(
@@ -420,10 +423,28 @@ impl AndroidWindow {
             Some(force.clamp(0.0, 1.0)),
             density,
         );
+        let mut claimed = false;
         if let Some(callback) = self.on_input.borrow_mut().as_mut() {
-            callback(gpui::PlatformInput::Touch(event));
+            claimed = callback(gpui::PlatformInput::Touch(event)).default_prevented;
+            // Touch has no resting pointer, but GPUI tracks the touch point as
+            // the mouse position, so whatever sits under the finger keeps its
+            // hover highlight for the whole drag and after it. Park the mouse
+            // offscreen after every sample: the gesture itself has already
+            // been dispatched at the touch point, and hover clears centrally
+            // instead of every element opting out. A real mouse (Quest laser
+            // hover is swallowed in Kotlin, Windows never runs this) is
+            // unaffected.
+            callback(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: gpui::point(gpui::px(-100.), gpui::px(-100.)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        }
+        if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
+            self.touch.clear();
         }
         self.schedule_frame();
+        claimed
     }
 
     /// Dispatch a right-button press and release at one point: what a long press means on
@@ -608,10 +629,30 @@ impl AndroidWindow {
     }
 
     /// Handle back button press from JNI. Called when the user presses the system back button.
-    pub fn handle_back(&self) {
+    /// Answers whether the app took it (closed a sheet, left fullscreen, went
+    /// back a page); at the root nothing claims it and Kotlin runs its
+    /// two-press exit. GPUI's `Window` exposes no `set_back_handler`, so the
+    /// press travels as a committed `BackGestureEvent` the root listens for
+    /// and claims with `prevent_default` only when it acted.
+    pub fn handle_back(&self) -> bool {
         if let Some(callback) = self.on_back_handler.borrow_mut().as_mut() {
             callback();
+            return true;
         }
+        let size = *self.content_size.borrow();
+        let handled = match self.on_input.borrow_mut().as_mut() {
+            Some(callback) => {
+                callback(gpui::PlatformInput::BackGesture(gpui::BackGestureEvent {
+                    phase: gpui::BackGesturePhase::Committed,
+                    start_position: gpui::point(size.width / 2., size.height / 2.),
+                    progress: 1.,
+                }))
+                .default_prevented
+            }
+            None => false,
+        };
+        self.schedule_frame();
+        handled
     }
 
     fn request_frame(&self, options: RequestFrameOptions) {
