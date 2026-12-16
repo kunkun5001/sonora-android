@@ -543,6 +543,14 @@ impl Glow {
     /// The same as [`level`](Self::level), with the pointer alone bringing the element up to
     /// `hover` rather than all the way, for a row whose full light marks the current one.
     pub fn peaked(&mut self, on: bool, hover: f32, window: &Window, cx: &App) -> f32 {
+        // Touch has no resting pointer: GPUI leaves the mouse position at
+        // the pan's starting point while a list scrolls under it, so a glow
+        // fed from hit testing would light whatever row passes that point.
+        // While the last input was touch the pointer lights nothing; a real
+        // mouse move restores hover on its own.
+        if window.last_input_was_touch() {
+            self.hovered = false;
+        }
         let (level, fading) = self.step(on, hover, cx);
         if fading {
             window.request_animation_frame();
@@ -853,6 +861,13 @@ impl Light {
         cx: &mut App,
     ) -> E {
         let Some(id) = element.interactivity().element_id.clone() else {
+            // No hover fill under touch (see `Glow::peaked`).
+            if window.last_input_was_touch() {
+                return match self {
+                    Self::Fill(_) => element,
+                    Self::Text(rest, _) => element.text_color(rest),
+                };
+            }
             return match self {
                 Self::Fill(fill) => element.hover(move |style| style.bg(fill)),
                 Self::Text(rest, fill) => element
@@ -883,12 +898,16 @@ fn hearing<E: StatefulInteractiveElement>(
     element
         .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover(move |hovered, window, cx| {
+            // See `Glow::peaked`: under touch the hit test stands at the
+            // pan's starting point, so hover reported from it is not a
+            // pointer resting on the element.
+            let hovered = *hovered && !window.last_input_was_touch();
             glow.update(cx, |glow, cx| {
-                glow.hover(*hovered);
+                glow.hover(hovered);
                 cx.notify();
             });
             if let Some(heard) = heard.as_ref() {
-                heard(hovered, window, cx);
+                heard(&hovered, window, cx);
             }
         })
 }

@@ -816,9 +816,13 @@ impl RenderOnce for Card {
                     .tip_label(name_tip.clone(), Perch::Trailing)
             })
             .when(chosen, |this| this.bg(theme.table_active))
-            .when_some(hovered.filter(|_| !chosen), |this, style| {
-                this.hover(move |_| style)
-            })
+            // No hover fill under touch: the hit test stands at the pan's
+            // starting point while the list scrolls under it (see
+            // `Glow::peaked`), so the fill would band a fixed screen row.
+            .when_some(
+                hovered.filter(|_| !chosen && !window.last_input_was_touch()),
+                |this, style| this.hover(move |_| style),
+            )
             .when_some(press, |this, press| {
                 this.cursor_pointer()
                     .on_click(move |event, window, cx| press(event, window, cx))

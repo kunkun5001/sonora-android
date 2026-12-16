@@ -426,19 +426,14 @@ impl AndroidWindow {
         let mut claimed = false;
         if let Some(callback) = self.on_input.borrow_mut().as_mut() {
             claimed = callback(gpui::PlatformInput::Touch(event)).default_prevented;
-            // Touch has no resting pointer, but GPUI tracks the touch point as
-            // the mouse position, so whatever sits under the finger keeps its
-            // hover highlight for the whole drag and after it. Park the mouse
-            // offscreen after every sample: the gesture itself has already
-            // been dispatched at the touch point, and hover clears centrally
-            // instead of every element opting out. A real mouse (Quest laser
-            // hover is swallowed in Kotlin, Windows never runs this) is
-            // unaffected.
-            callback(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                position: gpui::point(gpui::px(-100.), gpui::px(-100.)),
-                pressed_button: None,
-                modifiers: Modifiers::default(),
-            }));
+            // No synthetic mouse move to park the pointer offscreen: GPUI
+            // counts any MouseMove as mouse modality, so parking after each
+            // sample flipped the modality back to mouse and the next
+            // sample's scroll (which sets the mouse position to the pan's
+            // starting point) painted hover highlights at that fixed point
+            // while the list scrolled under it. Leaving the modality as
+            // touch lets the ui crate suppress hover for touch centrally;
+            // a real mouse move restores mouse modality on its own.
         }
         if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
             self.touch.clear();

@@ -894,7 +894,11 @@ impl RenderOnce for Button {
             .when_some(reason.filter(|_| !interactive), |this, reason| {
                 this.tip_label(reason, perch)
             })
-            .when_some(hovered, |this, style| this.hover(move |_| style))
+            // No hover fill under touch (see `Glow::peaked`).
+            .when_some(
+                hovered.filter(|_| !window.last_input_was_touch()),
+                |this, style| this.hover(move |_| style),
+            )
             .when_some(pressed, |this, style| this.active(move |_| style))
             .when(tracked || on_hover.is_some(), |this| {
                 let shape = shape.clone();

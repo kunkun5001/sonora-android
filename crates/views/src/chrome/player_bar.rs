@@ -20,7 +20,8 @@ use state::{
     Sonora, Variant,
 };
 use ui::{
-    Artwork, Button, Flight, Glass as _, Pinnable, Popup, Room, Scrollbar, ScrubberState, Sprung,
+    Artwork, Button, Flight, Glass as _, Pinnable, Popup, Room, Scrollbar, ScrubberState, Springs,
+    Sprung,
 };
 
 use crate::chrome::Chrome;
@@ -159,8 +160,6 @@ struct MiniSwipe {
     last: Point<Pixels>,
     last_at: Instant,
     velocity: Point<f32>,
-    /// Whether it already fired, so it fires once.
-    fired: bool,
 }
 
 /// How the bar draws its volume control.
@@ -212,17 +211,21 @@ pub(crate) struct PlayerBar {
     span: Option<Pixels>,
     /// Whether the pointer rests on the bar, which holds a floating island where it stands.
     held: bool,
-    /// A swipe up on the portrait mini player under way, and when one last opened
-    /// the fullscreen player, so its release click does not fold it back.
+    /// A swipe on the portrait mini player under way, when one last ended, so
+    /// its release click does not fold the player back, and the spring that
+    /// carries the cover and title block back to its place once a swipe that
+    /// did not open the player is let go.
     mini_swipe: Option<MiniSwipe>,
     mini_swiped: Option<Instant>,
-    /// Where the portrait mini player's cover and title block last drew, which a
-    /// touch swipe has to start inside. The transport stands outside it, so a
-    /// swipe from there never opens the player over a button press.
+    mini_back: Option<(Sprung, Sprung)>,
+    /// Where the portrait mini player last drew, which a swipe has to start
+    /// inside: the whole row answers, the way a phone mini player does, so
+    /// where on the row the finger lands does not decide whether it moves.
     mini_bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Where the mini player's heart last drew. A swipe never starts there, so
-    /// the heart keeps its tap whole.
+    /// Where the mini player's heart and transport last drew. A swipe never
+    /// starts there, so their taps stay whole.
     heart_bounds: Rc<Cell<Bounds<Pixels>>>,
+    transport_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// Says that the pointer came to rest on the bar or left it. The workspace holds a floating
@@ -298,15 +301,18 @@ impl PlayerBar {
             held: false,
             mini_swipe: None,
             mini_swiped: None,
+            mini_back: None,
             mini_bounds: Rc::default(),
             heart_bounds: Rc::default(),
+            transport_bounds: Rc::default(),
         }
     }
 
     /// Starts a swipe on the portrait mini player at `position`. Answers
-    /// whether the swipe took the press: a touch has to land on the cover and
-    /// title block, a mouse press reaches the block only where nothing stands
-    /// over it, and neither starts on the heart, whose tap stays its own.
+    /// whether the swipe took the press: it has to land on the mini player's
+    /// row, and never on the heart or the transport, whose taps stay their
+    /// own. The tracker hears the whole window, so these checks are what
+    /// stands in for hit testing.
     fn mini_swipe_start(
         &mut self,
         position: Point<Pixels>,
@@ -317,35 +323,45 @@ impl PlayerBar {
         if !super::portrait(window) {
             return false;
         }
+        // While a shell move runs, both shells stand in the tree and this
+        // tracker hears presses meant for the arriving one; a swipe starting
+        // then would toggle straight back, which read as the animation only
+        // flashing for an instant. Wait for the move to settle.
+        if ShellSwap::global(cx).phase != Phase::Settled {
+            return false;
+        }
         // A sheet or menu over the mini player owns the touch, even where it
-        // lands on the block behind it; claiming it would eat the sheet's own
-        // scroll and taps. The tracker hears the whole window, so this check
-        // is what stands in for hit testing.
+        // lands on the row behind it; claiming it would eat the sheet's own
+        // scroll and taps.
         if touch && (ui::menu_open(cx) || crate::shared::menus::CardMenu::open(cx)) {
             return false;
         }
-        // The recorded block is the cover and title row; a finger landing a
-        // little above or below it still means the mini player, and the
-        // bounds can lag a layout shift by a frame, so the touch area grows
-        // a finger's worth vertically. The heart exclusion below still wins.
+        // The whole row answers, so the finger may land on the cover, the
+        // title or the empty room beside the transport alike. The bounds are
+        // the row itself, grown a few pixels vertically for a frame of layout
+        // lag, but no further: reaching past the row would claim presses on
+        // the chips above and the bottom tabs below, which then read as the
+        // mini player moving when it was not touched at all.
         let bounds = self.mini_bounds.get();
-        if touch
-            && !(position.x >= bounds.left() - px(8.)
-                && position.x <= bounds.right() + px(8.)
-                && position.y >= bounds.top() - px(14.)
-                && position.y <= bounds.bottom() + px(14.))
+        if bounds.size.height <= Pixels::ZERO
+            || position.x < bounds.left()
+            || position.x > bounds.right()
+            || position.y < bounds.top() - px(4.)
+            || position.y > bounds.bottom() + px(4.)
         {
             return false;
         }
-        let heart = self.heart_bounds.get();
-        if heart.size.width > Pixels::ZERO
-            && position.x >= heart.left() - px(4.)
-            && position.x <= heart.right() + px(4.)
-            && position.y >= heart.top() - px(4.)
-            && position.y <= heart.bottom() + px(4.)
-        {
+        let on_button = |button: Bounds<Pixels>| {
+            button.size.width > Pixels::ZERO
+                && position.x >= button.left() - px(4.)
+                && position.x <= button.right() + px(4.)
+                && position.y >= button.top() - px(4.)
+                && position.y <= button.bottom() + px(4.)
+        };
+        if on_button(self.heart_bounds.get()) || on_button(self.transport_bounds.get()) {
             return false;
         }
+        self.mini_back = None;
         self.mini_swipe = Some(MiniSwipe {
             origin: position,
             began: Instant::now(),
@@ -355,21 +371,39 @@ impl PlayerBar {
             last: position,
             last_at: Instant::now(),
             velocity: Point::default(),
-            fired: false,
         });
         true
     }
 
-    /// Follows a swipe: the first clear direction locks it, up or sideways.
-    /// Far or fast enough up opens the fullscreen player at once, under the
-    /// finger, handing the opening move the progress and speed the swipe had
-    /// made; sideways skips to the next track or back to the one before.
-    /// Answers whether a swipe is under way, for a touch to claim.
+    /// How far the cover and title block stands from its place for a swipe
+    /// offset: part of the way along the locked axis, counted from where the
+    /// axis locked so the block does not jump as it starts to follow.
+    fn mini_follow(swipe: &MiniSwipe) -> Point<Pixels> {
+        let past = |travel: Pixels| {
+            let sign = match travel < Pixels::ZERO {
+                true => -1.,
+                false => 1.,
+            };
+            px((travel.abs() - SWIPE_TAP_SLOP).max(Pixels::ZERO) / px(1.) * sign) * SWIPE_FOLLOW
+        };
+        match swipe.axis {
+            Some(MiniAxis::Side) => gpui::point(past(swipe.offset.x), Pixels::ZERO),
+            Some(MiniAxis::Up) => gpui::point(Pixels::ZERO, past(swipe.offset.y).max(-px(30.))),
+            None => Point::default(),
+        }
+    }
+
+    /// Follows a swipe: the first clear direction locks it, up or sideways,
+    /// and the cover and title block follows part of the way. Nothing fires
+    /// until the press is let go, as the fullscreen pull decides on release
+    /// too; firing mid-drag opened the player under a finger that was still
+    /// travelling, and where that finger then landed decided what happened
+    /// next. Answers whether a swipe is under way, for a touch to claim.
     fn mini_swipe_move(
         &mut self,
         position: Point<Pixels>,
         touch: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(swipe) = self
@@ -403,59 +437,19 @@ impl PlayerBar {
                 _ => None,
             };
         }
-        let axis = swipe.axis;
-        let fired = swipe.fired;
-        let velocity = swipe.velocity;
-        let began = swipe.began;
         cx.notify();
-        if fired {
-            return true;
-        }
-        match axis {
-            Some(MiniAxis::Up) => {
-                let travel = up;
-                let millis = began.elapsed().as_secs_f32() * 1000.;
-                let flung = travel > SWIPE_TAP_SLOP
-                    && (travel >= SWIPE_FLING || travel / px(1.) / millis.max(1.) > SWIPE_FLICK);
-                if flung {
-                    if let Some(swipe) = self.mini_swipe.as_mut() {
-                        swipe.fired = true;
-                    }
-                    self.mini_swiped = Some(Instant::now());
-                    // The opening spring carries on from where the swipe had
-                    // got to, at the speed the finger was moving.
-                    let progress = (travel / px(1.) / SWIPE_HANDOVER_SPAN * 0.5).min(0.75);
-                    let speed = (-velocity.y * 1000. * 0.5 / SWIPE_HANDOVER_SPAN).max(0.);
-                    ShellDrag::hand_over(progress, speed, cx);
-                    window.dispatch_action(Box::new(ToggleFullscreen), cx);
-                }
-            }
-            Some(MiniAxis::Side) => {
-                let flung = dx.abs() >= SWIPE_FLING
-                    || (dx.abs() >= SWIPE_SIDE_FLICK && velocity.x.abs() > SWIPE_SIDE_SPEED);
-                if flung {
-                    if let Some(swipe) = self.mini_swipe.as_mut() {
-                        swipe.fired = true;
-                    }
-                    self.mini_swiped = Some(Instant::now());
-                    // Left is the next track; right is the one before it,
-                    // never a restart of this one.
-                    self.playback
-                        .update(cx, |playback, cx| match dx < Pixels::ZERO {
-                            true => playback.next(cx),
-                            false => playback.previous_track(cx),
-                        });
-                }
-            }
-            None => {}
-        }
         true
     }
 
-    /// Ends a swipe. A claimed touch synthesizes no tap of its own, so a short
-    /// touch that went nowhere answers as the tap that opens the player, and
-    /// one that rested as the long press that opens the track menu. A mouse
-    /// release still clicks, so a travelled swipe only arms the click guard.
+    /// Ends a swipe. Far or fast enough up opens the fullscreen player,
+    /// handing the opening move the progress and speed the swipe had made;
+    /// sideways skips to the next track or back to the one before, never a
+    /// restart. Anything shorter springs the block back to its place. A
+    /// claimed touch synthesizes no tap of its own, so a short touch that
+    /// went nowhere answers as the tap that opens the player, and one that
+    /// rested as the long press that opens the track menu. A mouse release
+    /// still clicks, so a travelled swipe arms the click guard from the
+    /// release, not from when it fired.
     fn mini_swipe_end(
         &mut self,
         touch: bool,
@@ -467,22 +461,70 @@ impl PlayerBar {
             return false;
         };
         cx.notify();
-        if swipe.fired || cancelled {
+        let follow = Self::mini_follow(&swipe);
+        let spring_back = |this: &mut Self| {
+            if follow != Point::default() {
+                this.mini_back =
+                    Some((Sprung::at(follow.x / px(1.)), Sprung::at(follow.y / px(1.))));
+            }
+        };
+        if cancelled {
+            spring_back(self);
             return true;
         }
         let wandered =
             swipe.offset.x.abs() > SWIPE_TAP_SLOP || swipe.offset.y.abs() > SWIPE_TAP_SLOP;
-        match (touch, wandered) {
-            (true, false) if swipe.began.elapsed() >= SWIPE_LONG_PRESS => {
-                self.open_playing_menu(swipe.origin, cx);
+        if wandered {
+            self.mini_swiped = Some(Instant::now());
+        }
+        let millis = swipe.began.elapsed().as_secs_f32() * 1000.;
+        match swipe.axis {
+            Some(MiniAxis::Up) => {
+                let travel = -swipe.offset.y;
+                // A flick counts only while the finger is still moving up,
+                // so an up-and-back wiggle does not open the player on its
+                // way down.
+                let flung = travel >= SWIPE_FLING
+                    || (travel > SWIPE_TAP_SLOP
+                        && travel / px(1.) / millis.max(1.) > SWIPE_FLICK
+                        && swipe.velocity.y < 0.);
+                match flung {
+                    true => {
+                        // The opening spring carries on from where the swipe
+                        // had got to, at the speed the finger was moving.
+                        let progress = (travel / px(1.) / SWIPE_HANDOVER_SPAN * 0.5).min(0.75);
+                        let speed = (-swipe.velocity.y * 1000. * 0.5 / SWIPE_HANDOVER_SPAN).max(0.);
+                        ShellDrag::hand_over(progress, speed, cx);
+                        window.dispatch_action(Box::new(ToggleFullscreen), cx);
+                    }
+                    false => spring_back(self),
+                }
             }
-            (true, false) => {
-                window.dispatch_action(Box::new(ToggleFullscreen), cx);
+            Some(MiniAxis::Side) => {
+                let dx = swipe.offset.x;
+                let flung = dx.abs() >= SWIPE_FLING
+                    || (dx.abs() >= SWIPE_SIDE_FLICK
+                        && swipe.velocity.x.abs() > SWIPE_SIDE_SPEED
+                        && (swipe.velocity.x < 0.) == (dx < Pixels::ZERO));
+                if flung {
+                    // Left is the next track; right is the one before it.
+                    self.playback
+                        .update(cx, |playback, cx| match dx < Pixels::ZERO {
+                            true => playback.next(cx),
+                            false => playback.previous_track(cx),
+                        });
+                }
+                spring_back(self);
             }
-            _ if wandered => {
-                self.mini_swiped = Some(Instant::now());
-            }
-            _ => {}
+            None => match (touch, wandered) {
+                (true, false) if swipe.began.elapsed() >= SWIPE_LONG_PRESS => {
+                    self.open_playing_menu(swipe.origin, cx);
+                }
+                (true, false) => {
+                    window.dispatch_action(Box::new(ToggleFullscreen), cx);
+                }
+                _ => spring_back(self),
+            },
         }
         true
     }
@@ -700,7 +742,12 @@ impl PlayerBar {
         ShellSwap::global(cx).handoff(button, Phase::Closing)
     }
 
-    fn now_playing(&self, room: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn now_playing(
+        &mut self,
+        room: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let playback = self.playback.read(cx);
         let recommended = playback
             .shown_queue(cx)
@@ -724,16 +771,26 @@ impl PlayerBar {
         let portrait = super::portrait(window);
         // While a swipe is under way the block follows the finger part of the
         // way, sideways toward the track it will skip to or up toward the
-        // fullscreen player, so the gesture shows before it fires.
-        let swipe_follow = match self.mini_swipe.as_ref().filter(|swipe| !swipe.fired) {
-            Some(swipe) => match swipe.axis {
-                Some(MiniAxis::Side) => gpui::point(swipe.offset.x * SWIPE_FOLLOW, Pixels::ZERO),
-                Some(MiniAxis::Up) => {
-                    gpui::point(Pixels::ZERO, swipe.offset.y.max(-px(60.)) * SWIPE_FOLLOW)
+        // fullscreen player, so the gesture shows before it fires. Let go
+        // short, it springs back instead of snapping.
+        let swipe_follow = match self.mini_swipe.as_ref() {
+            Some(swipe) => Self::mini_follow(swipe),
+            None => match self.mini_back.as_mut() {
+                Some((back_x, back_y)) if portrait => {
+                    let x = back_x.follow(0., Springs::RESPONSIVE, 0.1, window, cx);
+                    let y = back_y.follow(0., Springs::RESPONSIVE, 0.1, window, cx);
+                    if x.abs() <= 0.1 && y.abs() <= 0.1 {
+                        self.mini_back = None;
+                        Point::default()
+                    } else {
+                        gpui::point(px(x), px(y))
+                    }
                 }
-                None => Point::default(),
+                _ => {
+                    self.mini_back = None;
+                    Point::default()
+                }
             },
-            None => Point::default(),
         };
         div()
             .id("now-playing")
@@ -749,18 +806,11 @@ impl PlayerBar {
             // the tracker below follows. The heart stops its own click from
             // reaching here, and the transport and seek bar stand outside.
             .when(portrait, |this| {
-                let bounds = self.mini_bounds.clone();
                 this.relative()
                     .when(swipe_follow != Point::default(), |this| {
                         this.layer_translate(swipe_follow)
                     })
                     .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.mini_swipe_start(event.position, false, window, cx);
-                        }),
-                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         // The release of a swipe that already opened the player
                         // clicks here too; it is not a tap asking to fold it back.
@@ -771,11 +821,6 @@ impl PlayerBar {
                             window.dispatch_action(Box::new(ToggleFullscreen), cx);
                         }
                     }))
-                    .child(
-                        canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    )
             })
             .child(Self::tuck(
                 self.artwork(window, cx),
@@ -1603,13 +1648,40 @@ impl Render for PlayerBar {
             // bottom tabs; volume, device choice and seeking live in the fullscreen
             // player, which a tap on the cover and title block opens.
             _ if portrait => {
+                let bounds = self.mini_bounds.clone();
+                let transport = self.transport_bounds.clone();
                 base.relative()
                     .items_center()
                     .gap_2()
+                    // A mouse swipe starts anywhere on the row the touch
+                    // tracker claims, the heart and transport excepted.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.mini_swipe_start(event.position, false, window, cx);
+                        }),
+                    )
+                    .child(
+                        canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0(),
+                    )
                     .child(self.now_playing(Self::shows_track(window), window, cx))
-                    .child(div().flex().items_center().child(
-                        Transport::new(&self.playback).compact(Self::compact_transport(window)),
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .child(
+                                Transport::new(&self.playback)
+                                    .compact(Self::compact_transport(window)),
+                            )
+                            .child(
+                                canvas(move |at, _, _| transport.set(at), |_, _, _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
                     .child(div().absolute().left_0().right_0().bottom_0().child(seek))
                     .child(self.mini_swipe_tracker(cx))
             }

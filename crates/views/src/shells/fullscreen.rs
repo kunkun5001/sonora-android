@@ -915,7 +915,13 @@ impl FullscreenView {
         // the first drag after every pause, which read as swipes randomly
         // not firing; the pull wakes the controls instead (see pull_start).
         // A tap still only wakes, through the dormant layer.
+        // While a shell move runs both shells stand in the tree and this
+        // tracker hears presses meant for the arriving one; a pull starting
+        // then would toggle straight back. Wait for the move to settle, as
+        // the mini player's swipe does.
         portrait(window)
+            && self.on_show
+            && ShellSwap::global(cx).phase == Phase::Settled
             && self.panel.is_none()
             && self.context_menu.is_none()
             && !self.volume.held
