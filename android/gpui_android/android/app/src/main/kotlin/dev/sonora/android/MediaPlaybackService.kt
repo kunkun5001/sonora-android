@@ -22,12 +22,27 @@ class MediaPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             SonoraMedia.ACTION_START -> {
-                val notification = SonoraMedia.buildNotification()
-                if (notification == null) {
-                    stopSelf()
-                } else {
-                    startForeground(SonoraMedia.NOTIFICATION_ID, notification)
-                    SonoraMedia.onForeground()
+                // Android kills the process if a foreground-service start is not answered with
+                // startForeground() within a few seconds, so answer even when the track that
+                // asked for it has already gone away, then stop right away.
+                startForeground(
+                    SonoraMedia.NOTIFICATION_ID,
+                    SonoraMedia.buildNotification() ?: SonoraMedia.fallbackNotification(this),
+                )
+                when {
+                    SonoraMedia.shouldStayForeground() -> SonoraMedia.onForeground()
+                    SonoraMedia.hasTrack() -> {
+                        // Paused while the start was in flight: keep the notification, drop
+                        // the foreground state, as ACTION_DETACH would have.
+                        stopForeground(STOP_FOREGROUND_DETACH)
+                        SonoraMedia.onDetached()
+                        stopSelf()
+                    }
+                    else -> {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        SonoraMedia.onStoppedService()
+                        stopSelf()
+                    }
                 }
             }
             SonoraMedia.ACTION_DETACH -> {

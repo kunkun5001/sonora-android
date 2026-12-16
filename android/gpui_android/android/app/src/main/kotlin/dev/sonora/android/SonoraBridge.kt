@@ -14,7 +14,9 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -138,6 +140,10 @@ class SonoraBridge(
         // Without this, Android letterboxes us above the status bar and the insets read zero.
         surfaceView.systemUiVisibility = 0
         surfaceView.setOnTouchListener { _, event -> dispatchTouch(event) }
+        // Wheel and thumbstick scrolling never reaches the touch listener: Android
+        // delivers ACTION_SCROLL as a generic motion event. On Quest the controller
+        // thumbstick over a 2D panel is exactly that, same as a mouse wheel.
+        surfaceView.setOnGenericMotionListener { _, event -> dispatchGenericMotion(event) }
         surfaceView.viewTreeObserver.addOnWindowFocusChangeListener { hasFocus ->
             if (!hasFocus) cancelActivePointers("window focus lost")
         }
@@ -288,12 +294,47 @@ class SonoraBridge(
                 cancelActivePointers("action=${event.actionMasked}")
             }
             else -> {
-                // Hover enter/move/exit, scroll, button press: a Quest laser
-                // reports hover continuously, but GPUI touch has no hover
-                // phase and the trigger itself arrives as DOWN/UP. Swallow
-                // quietly instead of logging every sample.
+                // Hover enter/move/exit, button press: a Quest laser reports
+                // hover continuously, but GPUI touch has no hover phase and
+                // the trigger itself arrives as DOWN/UP. Swallow quietly
+                // instead of logging every sample. Scrolling is not here;
+                // it arrives as generic motion, see dispatchGenericMotion.
             }
         }
+        return true
+    }
+
+    /**
+     * Mouse wheel and Quest thumbstick scrolling, as `ACTION_SCROLL` generic
+     * motion. The axes are in scroll units (one wheel notch is 1.0, a held
+     * thumbstick reports a stream of fractions), so they are scaled by the
+     * platform scroll factors into physical pixels here, the same conversion
+     * Android's own scrolling widgets apply. Positive vertical means wheel
+     * up / stick pushed away, which is also GPUI's sign for scrolling up.
+     */
+    private fun dispatchGenericMotion(event: MotionEvent): Boolean {
+        if (event.actionMasked != MotionEvent.ACTION_SCROLL) {
+            // A joystick-source stream that is not ACTION_SCROLL would mean
+            // the thumbstick arrives as raw axes instead; log it so that is
+            // visible in logcat rather than silently dead. Hover from the
+            // laser is pointer-source and stays unlogged.
+            if (event.source and InputDevice.SOURCE_JOYSTICK != 0) {
+                Log.i(
+                    "SonoraIME",
+                    "generic motion action=${event.actionMasked} source=${event.source} " +
+                        "x=${event.getAxisValue(MotionEvent.AXIS_X)} " +
+                        "y=${event.getAxisValue(MotionEvent.AXIS_Y)}",
+                )
+            }
+            return false
+        }
+        val config = ViewConfiguration.get(context)
+        val dx = event.getAxisValue(MotionEvent.AXIS_HSCROLL) *
+            config.scaledHorizontalScrollFactor
+        val dy = event.getAxisValue(MotionEvent.AXIS_VSCROLL) *
+            config.scaledVerticalScrollFactor
+        if (dx == 0f && dy == 0f) return true
+        nativeScroll(event.x, event.y, dx, dy)
         return true
     }
 
@@ -536,6 +577,7 @@ class SonoraBridge(
     private external fun nativeInsets(l: Float, t: Float, r: Float, b: Float, ime: Float)
     private external fun nativeTouch(id: Long, phase: Int, x: Float, y: Float, force: Float)
     private external fun nativeRightClick(x: Float, y: Float)
+    private external fun nativeScroll(x: Float, y: Float, dx: Float, dy: Float)
     private external fun nativeSeedTextInput(): Boolean
     private external fun nativeTextChanged(text: String, start: Int, end: Int)
     private external fun nativeKey(key: Int)

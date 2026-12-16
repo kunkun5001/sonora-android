@@ -330,6 +330,21 @@ pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeRightClick(
     });
 }
 
+/// Called from `SonoraBridge`'s generic-motion listener for wheel and thumbstick scrolls.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeScroll(
+    _raw_env: *mut JNIEnv,
+    _class: jobject,
+    x: jfloat,
+    y: jfloat,
+    dx: jfloat,
+    dy: jfloat,
+) {
+    with_window_mut(|window| {
+        window.handle_scroll(x, y, dx, dy);
+    });
+}
+
 /// Called from `SonoraBridge`'s text watcher after the hidden editor changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_dev_sonora_android_SonoraBridge_nativeTextChanged(

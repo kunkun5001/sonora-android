@@ -164,6 +164,9 @@ pub fn run() {
             Arc::new(subsonic::SubsonicProvider::new()),
             Arc::new(deezer::DeezerProvider::new()),
             Arc::new(tidal::TidalProvider::new()),
+            Arc::new(jellyfin::JellyfinProvider::new()),
+            Arc::new(plex::PlexProvider::new()),
+            Arc::new(soundcloud::SoundCloudProvider::new()),
         ];
         let local_provider: Arc<dyn music::MusicProvider> =
             Arc::new(local::LocalProvider::new(
@@ -177,6 +180,8 @@ pub fn run() {
         let lyrics: Vec<Arc<dyn LyricsProvider>> = vec![
             Arc::new(local::LocalLyrics),
             Arc::new(subsonic::SubsonicLyrics::new()),
+            Arc::new(jellyfin::JellyfinLyrics::new()),
+            Arc::new(plex::PlexLyrics::new()),
             Arc::new(spotify.lyrics()),
             Arc::new(youtube::YouTubeLyrics::new()),
             Arc::new(lyric_sources::lrcred::LrcRed::new(lyrics_http.clone())),
