@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationElement, AnimationExt as _, App, ElementId, Entity, HoverListenerMode,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Rgba,
-    SharedString, SpringConfig, SpringState, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window, canvas, ease_in_out, ease_out_quint, px,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
+    Rgba, SharedString, SpringConfig, SpringState, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, canvas, ease_in_out, ease_out_quint, px,
 };
 use i18n::t;
 
@@ -997,6 +997,91 @@ impl Sprung {
     }
 }
 
+/// How quickly a finger's measured speed forgets older samples, as the time
+/// constant of its smoothing: about the window the old per-event halving
+/// gave at 60 Hz, now the same at any refresh rate.
+const VELOCITY_TAU: Duration = Duration::from_millis(24);
+/// How long after the last move sample a release still counts at full
+/// speed, covering the frame or two between the last sample and the
+/// release landing, and how fast the speed then fades once the finger has
+/// plainly come to rest before letting go.
+const VELOCITY_GRACE: Duration = Duration::from_millis(50);
+const VELOCITY_FADE: Duration = Duration::from_millis(50);
+
+/// How much of a measured speed still counts `age` after it was measured:
+/// whole through the grace a release needs to land, then fading away, so a
+/// finger that stopped before letting go hands over no speed it no longer
+/// has. A flight whose scrub ended a while ago fades the same way.
+pub(crate) fn velocity_freshness(age: Duration) -> f32 {
+    match age.checked_sub(VELOCITY_GRACE) {
+        None => 1.,
+        Some(stale) => (-stale.as_secs_f32() / VELOCITY_FADE.as_secs_f32()).exp(),
+    }
+}
+
+/// A finger's speed in pixels a millisecond, smoothed over time rather
+/// than per event, for a gesture to hand to the spring that takes over
+/// when it lets go. Feed it every move; ask it on release.
+pub struct FingerVelocity {
+    last: Point<Pixels>,
+    last_at: Instant,
+    velocity: Point<f32>,
+}
+
+impl FingerVelocity {
+    /// A finger just down at `position`, not yet moving.
+    pub fn new(position: Point<Pixels>) -> Self {
+        Self::at(position, Instant::now())
+    }
+
+    fn at(position: Point<Pixels>, now: Instant) -> Self {
+        Self {
+            last: position,
+            last_at: now,
+            velocity: Point::default(),
+        }
+    }
+
+    /// Takes in a move to `position`. Samples closer together than half a
+    /// millisecond are left for the next one to measure across, so a burst
+    /// of events cannot spike the speed.
+    pub fn track(&mut self, position: Point<Pixels>) {
+        self.track_at(position, Instant::now());
+    }
+
+    fn track_at(&mut self, position: Point<Pixels>, now: Instant) {
+        let millis = now.duration_since(self.last_at).as_secs_f32() * 1000.;
+        if millis < 0.5 {
+            return;
+        }
+        let step = position - self.last;
+        let weight = 1. - (-millis / (VELOCITY_TAU.as_secs_f32() * 1000.)).exp();
+        self.velocity = gpui::point(
+            self.velocity.x + (step.x / px(1.) / millis - self.velocity.x) * weight,
+            self.velocity.y + (step.y / px(1.) / millis - self.velocity.y) * weight,
+        );
+        self.last = position;
+        self.last_at = now;
+    }
+
+    /// The speed as it stands, for publishing while the finger still moves.
+    pub fn current(&self) -> Point<f32> {
+        self.velocity
+    }
+
+    /// The speed to hand over on release: the measured speed, faded by how
+    /// long ago the finger last moved, so resting before letting go does
+    /// not count as a flick.
+    pub fn release(&self) -> Point<f32> {
+        self.release_at(Instant::now())
+    }
+
+    fn release_at(&self, now: Instant) -> Point<f32> {
+        let fresh = velocity_freshness(now.duration_since(self.last_at));
+        gpui::point(self.velocity.x * fresh, self.velocity.y * fresh)
+    }
+}
+
 /// Whether a pressable element is held down, and the scale it shrinks on.
 struct Held {
     down: bool,
@@ -1133,6 +1218,44 @@ mod tests {
         assert_eq!(Stillness::System.still(), None);
         assert_eq!(Stillness::Always.still(), Some(true));
         assert_eq!(Stillness::Never.still(), Some(false));
+    }
+
+    #[test]
+    fn finger_velocity_smooths_over_time_not_events() {
+        // The same steady drag sampled at 60 Hz and 120 Hz settles at the
+        // same speed: the smoothing window is time, not sample count.
+        let start = Instant::now();
+        let settle = |step_ms: u64, step_px: f32| {
+            let mut finger = FingerVelocity::at(Point::default(), start);
+            for step in 1..=40 {
+                finger.track_at(
+                    gpui::point(px(step_px * step as f32), Pixels::ZERO),
+                    start + Duration::from_millis(step_ms * step),
+                );
+            }
+            finger.current().x
+        };
+        let at_60 = settle(16, 16.);
+        let at_120 = settle(8, 8.);
+        assert!((at_60 - 1.).abs() < 0.05, "{at_60}");
+        assert!((at_120 - at_60).abs() < 0.02, "{at_120} vs {at_60}");
+    }
+
+    #[test]
+    fn finger_velocity_fades_once_the_finger_rests() {
+        let start = Instant::now();
+        let mut finger = FingerVelocity::at(Point::default(), start);
+        for step in 1..=10 {
+            finger.track_at(
+                gpui::point(px(16. * step as f32), Pixels::ZERO),
+                start + Duration::from_millis(16 * step),
+            );
+        }
+        let last = start + Duration::from_millis(160);
+        // Released a frame after the last sample: full speed.
+        assert!(finger.release_at(last + Duration::from_millis(16)).x > 0.9);
+        // Rested a quarter second before letting go: no flick left.
+        assert!(finger.release_at(last + Duration::from_millis(250)).x < 0.05);
     }
 
     #[test]

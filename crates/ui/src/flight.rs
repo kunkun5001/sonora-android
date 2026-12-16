@@ -13,7 +13,7 @@ use gpui::{
     LayerFilter, LayoutId, Pixels, Point, SharedString, Size, SpringConfig, Window, point, px,
 };
 
-use crate::motion::{Springs, Sprung};
+use crate::motion::{Springs, Sprung, velocity_freshness};
 
 /// How far a flight may sit from its place, in pixels and in scale, and still count as landed.
 const OFFSET_REST: f32 = 0.01;
@@ -84,7 +84,9 @@ pub struct Flight {
     shown: Option<Pixels>,
     spring: SpringConfig,
     transfer_spring: Option<SpringConfig>,
-    scrub: Option<f32>,
+    /// The hand-driven progress and how fast it is moving, in progress a
+    /// second, while a finger scrubs the transfer.
+    scrub: Option<(f32, f32)>,
 }
 
 /// What a flight remembers between frames.
@@ -100,6 +102,11 @@ struct Course {
     /// The scale the flight under way started from, and the one it ends at.
     from: f32,
     to: f32,
+    /// How fast the scrub was carrying the pose when it last stood, in
+    /// pixels and scale a second, and when that was: handed to the
+    /// springs on the first frame the scrub is gone, faded by its age so
+    /// a finger that rested before letting go passes on no speed.
+    scrub_velocity: Option<(f32, f32, f32, Instant)>,
 }
 
 /// Where each named flight was last seen, for another to start from as it appears.
@@ -238,14 +245,16 @@ impl Flight {
         self
     }
 
-    /// Drives the transfer by hand instead of by spring: `progress` 0 stands
+    /// Drives the transfer by hand instead of by spring: progress 0 stands
     /// the element where its counterpart was last seen (the one it lands
-    /// from or heads to), 1 stands it home. A finger scrubbing a shell move
-    /// sets this every frame, so the element follows the finger both ways;
-    /// letting go drops it and the spring carries on from the pose the
-    /// scrub left, which the course keeps.
-    pub fn scrubbed(mut self, progress: Option<f32>) -> Self {
-        self.scrub = progress.map(|progress| progress.clamp(0., 1.));
+    /// from or heads to), 1 stands it home, and the speed beside it is
+    /// how fast that progress is moving, in progress a second. A finger
+    /// scrubbing a shell move sets this every frame, so the element
+    /// follows the finger both ways; letting go drops it and the spring
+    /// carries on from the pose and the speed the scrub left, which the
+    /// course keeps.
+    pub fn scrubbed(mut self, scrub: Option<(f32, f32)>) -> Self {
+        self.scrub = scrub.map(|(progress, velocity)| (progress.clamp(0., 1.), velocity));
         self
     }
 }
@@ -316,6 +325,7 @@ impl Element for Flight {
                     scale: Sprung::at(1.),
                     from: 1.,
                     to: 1.,
+                    scrub_velocity: None,
                 });
                 match course.drawn {
                     Some(last) if follows && course.viewport == viewport && moved(last, bounds) => {
@@ -359,6 +369,7 @@ impl Element for Flight {
                     course.x.jump(0.);
                     course.y.jump(0.);
                     course.scale.jump(1.);
+                    course.scrub_velocity = None;
                 }
                 course.drawn = Some(bounds);
                 course.viewport = viewport;
@@ -374,12 +385,20 @@ impl Element for Flight {
                 // A scrub stands the element between its counterpart's place
                 // and home by the finger's progress, spring or no spring.
                 // The course is left standing at that pose, so the spring
-                // that takes over on release starts where the finger did.
+                // that takes over on release starts where the finger did,
+                // and the speed the scrub was carrying it at is kept
+                // beside the pose for the same handover: the offset runs
+                // from the counterpart's place down to nothing as progress
+                // runs 0 to 1, so its speed is the away offset against
+                // the progress speed, and the scale's is its span along
+                // it. Placing the pose by jump alone would leave every
+                // spring starting from rest while the move around it
+                // carries on, and the cover would trail for a beat.
                 let scrubbed = self
                     .scrub
                     .zip(heading.or(sighting))
                     .filter(|_| width > Pixels::ZERO)
-                    .map(|(progress, anchor)| {
+                    .map(|((progress, velocity), anchor)| {
                         let away = anchor.center() - bounds.center();
                         let from = match scales {
                             true => anchor.size.width / width,
@@ -393,8 +412,27 @@ impl Element for Flight {
                         course.scale.jump(scale);
                         course.from = from;
                         course.to = 1.;
+                        course.scrub_velocity = Some((
+                            -f32::from(away.x) * velocity,
+                            -f32::from(away.y) * velocity,
+                            (1. - from) * velocity,
+                            Instant::now(),
+                        ));
                         (x, y, scale)
                     });
+                // The first frame the scrub is gone, its speed passes to
+                // the springs, faded by how long ago it was measured: a
+                // finger that rested on the scrub before letting go
+                // hands over the rest it had come to, not the flick it
+                // arrived with.
+                if self.scrub.is_none()
+                    && let Some((vx, vy, vscale, at)) = course.scrub_velocity.take()
+                {
+                    let fresh = velocity_freshness(at.elapsed());
+                    course.x.set_velocity(vx * fresh);
+                    course.y.set_velocity(vy * fresh);
+                    course.scale.set_velocity(vscale * fresh);
+                }
                 if course.to != size && scrubbed.is_none() {
                     course.from = course.scale.position();
                     course.to = size;

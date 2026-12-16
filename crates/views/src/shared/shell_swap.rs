@@ -95,6 +95,23 @@ pub(crate) const SCRUB_SPAN: f32 = 240.;
 /// How open a scrub has to stand when the finger lets go for the move to
 /// finish rather than spring back, without a flick to say otherwise.
 pub(crate) const SCRUB_COMMIT: f32 = 0.35;
+/// How fast, in pixels a millisecond at the moment of release, a short
+/// vertical swipe has to be moving to finish the shell move on a flick
+/// alone: the mini player's swipe up and the fullscreen pull down share
+/// the one measure, an instantaneous speed rather than the average over
+/// the whole gesture, so a slow start no longer dilutes a fast finish
+/// and a fast start no longer carries a rested finger.
+pub(crate) const FLICK_SPEED: f32 = 0.11;
+/// The same for a sideways swipe skipping a track, mini and fullscreen
+/// alike. Faster than the vertical flick, since a track skipped by
+/// accident costs more than a player opened by one; it sits between the
+/// mini player's old instantaneous measure and what the fullscreen
+/// player's old average measure came to on a flick that speeds up.
+pub(crate) const SIDE_FLICK_SPEED: f32 = 0.2;
+/// How far a press may wander before its direction locks, counted out of
+/// the travel a scrub or a follow shows, so the move starts from where
+/// the finger stands when it locks instead of jumping by the slop.
+pub(crate) const LOCK_SLOP: f32 = 8.;
 
 /// A shell move a finger is scrubbing by hand: how open the fullscreen
 /// player stands, 0 for the workspace and its mini player, 1 for the
@@ -106,15 +123,24 @@ pub(crate) const SCRUB_COMMIT: f32 = 0.35;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ShellScrub {
     pub(crate) openness: f32,
+    /// How fast the openness is changing, in openness a second, signed
+    /// toward open: what the cover's flight hands its spring when the
+    /// scrub lets go, so the cover does not start again from rest while
+    /// the shell around it carries on at the finger's speed.
+    pub(crate) velocity: f32,
 }
 
 impl Global for ShellScrub {}
 
 impl ShellScrub {
-    /// Publishes how open the scrub stands this frame.
-    pub(crate) fn publish(openness: f32, cx: &mut App) {
+    /// Publishes how open the scrub stands this frame and how fast it is
+    /// moving there. The speed is held to what the shell spring itself
+    /// accepts from a drag, so a hard flick cannot send the cover flying
+    /// past what the move around it does.
+    pub(crate) fn publish(openness: f32, velocity: f32, cx: &mut App) {
         let scrub = Self {
             openness: openness.clamp(0., 1.),
+            velocity: velocity.clamp(-3., 3.),
         };
         if cx.try_global::<Self>() != Some(&scrub) {
             cx.set_global(scrub);
@@ -129,6 +155,13 @@ impl ShellScrub {
     /// How open the scrub stands, when one is under way.
     pub(crate) fn openness(cx: &App) -> Option<f32> {
         cx.try_global::<Self>().map(|scrub| scrub.openness)
+    }
+
+    /// How open the scrub stands and how fast it moves, for the cover's
+    /// flight to follow by hand and hand over on release.
+    pub(crate) fn scrub(cx: &App) -> Option<(f32, f32)> {
+        cx.try_global::<Self>()
+            .map(|scrub| (scrub.openness, scrub.velocity))
     }
 }
 

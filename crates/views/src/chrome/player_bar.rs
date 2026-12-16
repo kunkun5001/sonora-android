@@ -20,8 +20,8 @@ use state::{
     Sonora, Variant,
 };
 use ui::{
-    Artwork, Button, Flight, Glass as _, Pinnable, Popup, Room, Scrollbar, ScrubberState, Springs,
-    Sprung,
+    Artwork, Button, FingerVelocity, Flight, Glass as _, Pinnable, Popup, Room, Scrollbar,
+    ScrubberState, Springs, Sprung,
 };
 
 use crate::chrome::Chrome;
@@ -35,7 +35,8 @@ use crate::shared::now_playing::{DetailsMode, track_details};
 use crate::shared::pins::Pinned as _;
 use crate::shared::seek::moved;
 use crate::shared::shell_swap::{
-    COVER_FLIGHT, Phase, SCRUB_COMMIT, SCRUB_SPAN, ShellDrag, ShellScrub, ShellSwap,
+    COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
+    ShellDrag, ShellScrub, ShellSwap,
 };
 use crate::shared::track_preview::preview_track;
 use crate::shared::transport::{LikeButton, Transport};
@@ -121,13 +122,11 @@ const SEEK_REST: f32 = 1e-3;
 /// track on the same distance, or on a shorter, faster flick, since a track
 /// skipped by accident costs more than a player opened by one.
 const SWIPE_FLING: Pixels = px(36.);
-const SWIPE_FLICK: f32 = 0.11;
 const SWIPE_SIDE_FLICK: Pixels = px(20.);
-const SWIPE_SIDE_SPEED: f32 = 0.25;
 /// How far a press may wander and still count as the tap the claimed touch
 /// no longer synthesizes, and how long it may rest before it counts as the
 /// long press that opens the track menu instead.
-const SWIPE_TAP_SLOP: Pixels = px(8.);
+const SWIPE_TAP_SLOP: Pixels = px(LOCK_SLOP);
 const SWIPE_LONG_PRESS: Duration = Duration::from_millis(500);
 /// How much of a sideways swipe's travel the block itself shows while the
 /// swipe is under way. An upward swipe shows through the shell scrub
@@ -157,11 +156,9 @@ struct MiniSwipe {
     axis: Option<MiniAxis>,
     /// How far the press stands from where it went down.
     offset: Point<Pixels>,
-    /// Where and when it last moved, and how fast it is moving in pixels a
-    /// millisecond, smoothed over the last few moves.
-    last: Point<Pixels>,
-    last_at: Instant,
-    velocity: Point<f32>,
+    /// How fast the finger is moving, smoothed over time and faded once
+    /// it rests, for the flick call and the springs it hands over to.
+    finger: FingerVelocity,
 }
 
 /// How the bar draws its volume control.
@@ -374,9 +371,7 @@ impl PlayerBar {
             touch,
             axis: None,
             offset: Point::default(),
-            last: position,
-            last_at: Instant::now(),
-            velocity: Point::default(),
+            finger: FingerVelocity::new(position),
         });
         true
     }
@@ -400,6 +395,14 @@ impl PlayerBar {
         }
     }
 
+    /// How open an upward swipe of `travel` stands the scrub: counted
+    /// from where the axis locked, the slop left out, so the player and
+    /// its cover start moving from where they stand instead of jumping
+    /// by the slop the moment the swipe locks.
+    fn scrub_openness(travel: Pixels) -> f32 {
+        ((travel / px(1.) - LOCK_SLOP).max(0.) / SCRUB_SPAN).clamp(0., 1.)
+    }
+
     /// Follows a swipe: the first clear direction locks it, up or sideways,
     /// and the cover and title block follows part of the way. Nothing fires
     /// until the press is let go, as the fullscreen pull decides on release
@@ -420,17 +423,7 @@ impl PlayerBar {
         else {
             return false;
         };
-        let now = Instant::now();
-        let millis = now.duration_since(swipe.last_at).as_secs_f32() * 1000.;
-        if millis > 0. {
-            let step = position - swipe.last;
-            swipe.velocity = gpui::point(
-                swipe.velocity.x * 0.5 + step.x / px(1.) / millis * 0.5,
-                swipe.velocity.y * 0.5 + step.y / px(1.) / millis * 0.5,
-            );
-        }
-        swipe.last = position;
-        swipe.last_at = now;
+        swipe.finger.track(position);
         swipe.offset = position - swipe.origin;
         let (dx, dy) = (swipe.offset.x, swipe.offset.y);
         let up = -dy;
@@ -448,7 +441,11 @@ impl PlayerBar {
         // stands as open as the swipe has come, and dragging back down
         // closes it again before anything has been decided.
         if swipe.axis == Some(MiniAxis::Up) {
-            ShellScrub::publish(up / px(1.) / SCRUB_SPAN, cx);
+            ShellScrub::publish(
+                Self::scrub_openness(up),
+                -swipe.finger.current().y * 1000. / SCRUB_SPAN,
+                cx,
+            );
         }
         cx.notify();
         true
@@ -474,20 +471,32 @@ impl PlayerBar {
             return false;
         };
         cx.notify();
+        // The speed the finger lets go with, faded if it rested first:
+        // every call and handover below reads this one measure.
+        let velocity = swipe.finger.release();
         let follow = Self::mini_follow(&swipe);
         let spring_back = |this: &mut Self| {
             if follow != Point::default() {
-                this.mini_back =
-                    Some((Sprung::at(follow.x / px(1.)), Sprung::at(follow.y / px(1.))));
+                // The block springs back at the speed the finger was
+                // carrying it, the follow share of the finger's own, so
+                // letting go does not stop it dead for a frame.
+                let mut back_x = Sprung::at(follow.x / px(1.));
+                back_x.set_velocity(velocity.x * 1000. * SWIPE_FOLLOW);
+                // Sideways is the only follow there is, so the block
+                // springs back along that axis alone.
+                let back_y = Sprung::at(follow.y / px(1.));
+                this.mini_back = Some((back_x, back_y));
             }
         };
         if cancelled {
             // A scrub cut short springs the player shut from where the
-            // finger left it, as a short release does.
+            // finger left it, at the speed it left with, as a short
+            // release does.
             match swipe.axis {
                 Some(MiniAxis::Up) => {
-                    let openness = (-swipe.offset.y / px(1.) / SCRUB_SPAN).clamp(0., 1.);
-                    self.mini_scrub_back = Some(Sprung::at(openness));
+                    let mut back = Sprung::at(Self::scrub_openness(-swipe.offset.y));
+                    back.set_velocity(-velocity.y * 1000. / SCRUB_SPAN);
+                    self.mini_scrub_back = Some(back);
                 }
                 _ => spring_back(self),
             }
@@ -498,32 +507,31 @@ impl PlayerBar {
         if wandered {
             self.mini_swiped = Some(Instant::now());
         }
-        let millis = swipe.began.elapsed().as_secs_f32() * 1000.;
         match swipe.axis {
             Some(MiniAxis::Up) => {
                 let travel = -swipe.offset.y;
-                let openness = (travel / px(1.) / SCRUB_SPAN).clamp(0., 1.);
+                let openness = Self::scrub_openness(travel);
                 // Far enough open finishes the move; so does a flick,
-                // which counts only while the finger is still moving up,
-                // so an up-and-back wiggle does not open the player on its
-                // way down. Anything shorter springs the scrub shut.
+                // measured by how fast the finger is moving up as it
+                // lets go, so an up-and-back wiggle does not open the
+                // player on its way down and a rested finger does not
+                // open it on the speed it arrived with. Anything
+                // shorter springs the scrub shut.
                 let flung = openness >= SCRUB_COMMIT
-                    || (travel > SWIPE_TAP_SLOP
-                        && travel / px(1.) / millis.max(1.) > SWIPE_FLICK
-                        && swipe.velocity.y < 0.);
+                    || (travel > SWIPE_TAP_SLOP && -velocity.y > FLICK_SPEED);
                 match flung {
                     true => {
                         // The opening spring carries on from where the
                         // scrub had got to, at the speed the finger was
                         // moving, so letting go changes nothing on screen.
                         ShellScrub::clear(cx);
-                        let speed = (-swipe.velocity.y * 1000. / SCRUB_SPAN).max(0.);
+                        let speed = (-velocity.y * 1000. / SCRUB_SPAN).max(0.);
                         ShellDrag::hand_over(openness, speed, cx);
                         window.dispatch_action(Box::new(ToggleFullscreen), cx);
                     }
                     false => {
                         let mut back = Sprung::at(openness);
-                        back.set_velocity(-swipe.velocity.y * 1000. / SCRUB_SPAN);
+                        back.set_velocity(-velocity.y * 1000. / SCRUB_SPAN);
                         self.mini_scrub_back = Some(back);
                     }
                 }
@@ -532,8 +540,8 @@ impl PlayerBar {
                 let dx = swipe.offset.x;
                 let flung = dx.abs() >= SWIPE_FLING
                     || (dx.abs() >= SWIPE_SIDE_FLICK
-                        && swipe.velocity.x.abs() > SWIPE_SIDE_SPEED
-                        && (swipe.velocity.x < 0.) == (dx < Pixels::ZERO));
+                        && velocity.x.abs() > SIDE_FLICK_SPEED
+                        && (velocity.x < 0.) == (dx < Pixels::ZERO));
                 if flung {
                     // Left is the next track; right is the one before it.
                     self.playback
@@ -876,7 +884,7 @@ impl PlayerBar {
                     self.mini_scrub_back = None;
                     ShellScrub::clear(cx);
                 }
-                false => ShellScrub::publish(openness, cx),
+                false => ShellScrub::publish(openness, back.velocity(), cx),
             }
         }
         let swipe_follow = match self.mini_swipe.as_ref() {

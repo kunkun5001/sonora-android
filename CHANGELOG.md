@@ -49,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Scrolling a list by touch no longer bands the row at the pan's starting point.
 - The portrait mini player answers a swipe anywhere on its row and springs back
   when let go short, instead of firing mid-drag.
+- Scrubbing the portrait player no longer jumps or trails the finger on release.
 
 ## [0.54.0] - 2026-12-15
 

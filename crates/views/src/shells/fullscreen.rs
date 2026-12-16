@@ -22,9 +22,9 @@ use state::{
     Sonora, Whence,
 };
 use ui::{
-    ActiveTheme as _, Artwork, Badge, Button, Flight, Label, Motion, Motioned as _, Popup, Room,
-    Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Veiled as _, Zoom, clock,
-    snapped,
+    ActiveTheme as _, Artwork, Badge, Button, FingerVelocity, Flight, Label, Motion, Motioned as _,
+    Popup, Room, Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Veiled as _,
+    Zoom, clock, snapped,
 };
 
 use crate::chrome::{
@@ -36,7 +36,8 @@ use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::now_playing::{DetailsMode, title_page, track_details};
 use crate::shared::seek::{EndClock, SeekTime, clock_ems, moved};
 use crate::shared::shell_swap::{
-    COVER_FLIGHT, Phase, SCRUB_COMMIT, SCRUB_SPAN, ShellDrag, ShellScrub, ShellSwap,
+    COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
+    ShellDrag, ShellScrub, ShellSwap,
 };
 use crate::shared::track_preview::{preview_card, preview_track};
 use crate::shared::transport::{LikeButton, Transport};
@@ -135,11 +136,10 @@ const SPRING_REST: f32 = 0.001;
 /// and how fast, in pixels per millisecond, a shorter pull has to be: the toast swipe's
 /// own terms for letting go.
 const PULL_FLING: Pixels = px(45.);
-const PULL_FLICK: f32 = 0.11;
 /// How far sideways the cover has to be swiped to skip a track on a flick
 /// alone, and how far a press may wander before its direction locks.
 const PULL_SIDE_FLICK: Pixels = px(20.);
-const PULL_LOCK: Pixels = px(8.);
+const PULL_LOCK: Pixels = px(LOCK_SLOP);
 /// The sideways swipe over which the player fades a little as it follows.
 const PULL_FADE: Pixels = px(240.);
 /// How much of a sideways swipe the player itself travels; the rest of the
@@ -254,7 +254,6 @@ enum PullAxis {
 /// and release.
 struct Pull {
     origin: Point<Pixels>,
-    began: Instant,
     /// The way it locked once it travelled, so a diagonal pull answers one
     /// gesture only.
     axis: Option<PullAxis>,
@@ -262,11 +261,9 @@ struct Pull {
     offset: Pixels,
     /// How far sideways the press stands from where it went down.
     side: Pixels,
-    /// Where and when it last moved, and how fast it is moving in pixels a
-    /// millisecond, smoothed over the last few moves.
-    last: Point<Pixels>,
-    last_at: Instant,
-    velocity: Point<f32>,
+    /// How fast the finger is moving, smoothed over time and faded once
+    /// it rests, for the flick call and the springs it hands over to.
+    finger: FingerVelocity,
     touch: bool,
 }
 
@@ -883,7 +880,7 @@ impl FullscreenView {
             .transfer_spring(Springs::ARTWORK_FLIGHT)
             // A finger scrubbing the shell move drives the cover between
             // the mini player's place and its own by hand.
-            .scrubbed(ShellScrub::openness(cx))
+            .scrubbed(ShellScrub::scrub(cx))
             .lands_from(match narrow && self.switch.is_some() {
                 true => STRIP_FLIGHT,
                 false => COVER_FLIGHT,
@@ -966,16 +963,21 @@ impl FullscreenView {
         self.pull_back_side = None;
         self.pull = Some(Pull {
             origin: position,
-            began: Instant::now(),
             axis: None,
             offset: Pixels::ZERO,
             side: Pixels::ZERO,
-            last: position,
-            last_at: Instant::now(),
-            velocity: Point::default(),
+            finger: FingerVelocity::new(position),
             touch,
         });
         true
+    }
+
+    /// How open a pull down of `travel` stands the scrub: counted from
+    /// where the axis locked, the slop left out, so the player and its
+    /// cover start moving from where they stand instead of jumping by
+    /// the slop the moment the pull locks.
+    fn scrub_openness(travel: Pixels) -> f32 {
+        (1. - (travel / px(1.) - LOCK_SLOP).max(0.) / SCRUB_SPAN).clamp(0., 1.)
     }
 
     /// Follows a pull: the first clear direction locks it, down or sideways.
@@ -986,17 +988,7 @@ impl FullscreenView {
         let Some(pull) = self.pull.as_mut().filter(|pull| pull.touch == touch) else {
             return;
         };
-        let now = Instant::now();
-        let millis = now.duration_since(pull.last_at).as_secs_f32() * 1000.;
-        if millis > 0. {
-            let step = position - pull.last;
-            pull.velocity = gpui::point(
-                pull.velocity.x * 0.5 + step.x / px(1.) / millis * 0.5,
-                pull.velocity.y * 0.5 + step.y / px(1.) / millis * 0.5,
-            );
-        }
-        pull.last = position;
-        pull.last_at = now;
+        pull.finger.track(position);
         let dx = position.x - pull.origin.x;
         let dy = position.y - pull.origin.y;
         if pull.axis.is_none() {
@@ -1023,7 +1015,11 @@ impl FullscreenView {
         // player stands as open as the pull has left it, and pushing back
         // up opens it again before anything has been decided.
         if pull.axis == Some(PullAxis::Down) {
-            ShellScrub::publish(1. - pull.offset / px(1.) / SCRUB_SPAN, cx);
+            ShellScrub::publish(
+                Self::scrub_openness(pull.offset),
+                -pull.finger.current().y * 1000. / SCRUB_SPAN,
+                cx,
+            );
         }
     }
 
@@ -1042,18 +1038,20 @@ impl FullscreenView {
         let Some(pull) = self.pull.take_if(|pull| pull.touch == touch) else {
             return false;
         };
-        let travel = pull.offset / px(1.);
         let side = pull.side / px(1.);
         if pull.offset > px(4.) || pull.side.abs() > px(4.) {
             self.pull_released = Some(Instant::now());
         }
-        let millis = pull.began.elapsed().as_secs_f32() * 1000.;
+        // The speed the finger lets go with, faded if it rested first:
+        // every call and handover below reads this one measure.
+        let velocity = pull.finger.release();
         match pull.axis {
             Some(PullAxis::Side) => {
                 let flung = !cancelled
                     && (pull.side.abs() >= PULL_FLING
                         || (pull.side.abs() >= PULL_SIDE_FLICK
-                            && side.abs() / millis.max(1.) > PULL_FLICK));
+                            && velocity.x.abs() > SIDE_FLICK_SPEED
+                            && (velocity.x < 0.) == (side < 0.)));
                 if flung {
                     // Left is the next track; right is the one before it.
                     self.playback
@@ -1063,33 +1061,38 @@ impl FullscreenView {
                         });
                 }
                 if side != 0. {
-                    self.pull_back_side = Some(Sprung::at(side));
+                    // Back at the speed the finger was carrying it, so
+                    // letting go does not stop it dead for a frame; a
+                    // cancelled pull hands over the same way.
+                    let mut back = Sprung::at(Self::side_follow(side));
+                    back.set_velocity(velocity.x * 1000.);
+                    self.pull_back_side = Some(back);
                     cx.notify();
                 }
             }
             _ => {
-                let openness = (1. - travel / SCRUB_SPAN).clamp(0., 1.);
+                let openness = Self::scrub_openness(pull.offset);
                 // Closed far enough finishes the move; so does a flick
-                // down. Anything shorter, and a cancelled pull, springs
-                // the scrub back open from where the finger left it.
+                // down, measured by how fast the finger is moving as
+                // it lets go. Anything shorter, and a cancelled pull,
+                // springs the scrub back open from where the finger
+                // left it.
                 let flung = !cancelled
                     && (openness <= 1. - SCRUB_COMMIT
-                        || (travel > 0.
-                            && travel / millis.max(1.) > PULL_FLICK
-                            && pull.velocity.y > 0.));
+                        || (pull.offset > PULL_LOCK && velocity.y > FLICK_SPEED));
                 match flung {
                     true => {
                         // The closing spring carries on from where the
                         // scrub had got to, at the speed the finger was
                         // moving, so letting go changes nothing on screen.
                         ShellScrub::clear(cx);
-                        let speed = (pull.velocity.y * 1000. / SCRUB_SPAN).max(0.);
+                        let speed = (velocity.y * 1000. / SCRUB_SPAN).max(0.);
                         ShellDrag::hand_over(1. - openness, speed, cx);
                         window.dispatch_action(Box::new(ToggleFullscreen), cx);
                     }
                     false if pull.axis == Some(PullAxis::Down) => {
                         let mut back = Sprung::at(openness);
-                        back.set_velocity(-pull.velocity.y * 1000. / SCRUB_SPAN);
+                        back.set_velocity(-velocity.y * 1000. / SCRUB_SPAN);
                         self.pull_back = Some(back);
                         cx.notify();
                     }
@@ -1123,8 +1126,16 @@ impl FullscreenView {
                 self.pull_back = None;
                 ShellScrub::clear(cx);
             }
-            false => ShellScrub::publish(openness, cx),
+            false => ShellScrub::publish(openness, back.velocity(), cx),
         }
+    }
+
+    /// How far beside its place a sideways swipe of `side` stands the
+    /// player: counted from where the axis locked, the slop left out,
+    /// as the mini player's follow counts it, so the player does not
+    /// jump by the slop the moment the swipe locks.
+    fn side_follow(side: f32) -> f32 {
+        side.signum() * (side.abs() - LOCK_SLOP).max(0.)
     }
 
     /// How far beside its place the player stands for a sideways swipe,
@@ -1136,7 +1147,7 @@ impl FullscreenView {
             return Pixels::ZERO;
         }
         if let Some(pull) = &self.pull {
-            return pull.side;
+            return px(Self::side_follow(pull.side / px(1.)));
         }
         let Some(back) = self.pull_back_side.as_mut() else {
             return Pixels::ZERO;
