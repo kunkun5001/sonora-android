@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Swipe the portrait mini player or cover sideways to skip tracks; swiping
   right goes to the track before, never back to this one's start.
 - Re-tapping the portrait tab on show scrolls its page back to the top.
+- Holding the portrait search tab opens search with the keyboard up.
+- Android back takes two presses to leave, from any screen.
 
 ### Changed
 
@@ -34,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Android scrolls with the mouse wheel and the Quest thumbstick.
 - The portrait player's cover no longer slides under the playing-from name on a short panel.
 - A local song's cover no longer stays a placeholder beside the lyrics or queue when its small copy failed to load once.
+- The Android notification shows a local song's own cover, not its album's.
 
 ## [0.54.0] - 2026-12-15
 

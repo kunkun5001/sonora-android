@@ -1175,6 +1175,13 @@ impl FullscreenView {
                             }
                         })
                         .unwrap_or(false);
+                    if event.phase != TouchPhase::Moved {
+                        log::info!(
+                            "fullscreen pull: phase={:?} claimed={claimed} at={:?}",
+                            event.phase,
+                            event.start_position
+                        );
+                    }
                     if claimed {
                         window.prevent_default();
                     }

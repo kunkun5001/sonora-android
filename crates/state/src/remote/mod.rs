@@ -14,10 +14,10 @@ use tokio::sync::mpsc;
 use crate::playback::PlaybackEvent;
 use crate::{Cover, Io, Playback, PlaybackState, Queue, Repeat, Sonora, join};
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-mod mpris;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod mpris;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod souvlaki;
 
@@ -121,10 +121,7 @@ pub fn set_media_sink(sink: Box<dyn MediaSink>) {
 /// Takes the registered sink. The Android [`Controls`] owns it from then on.
 #[cfg(target_os = "android")]
 fn take_media_sink() -> Option<Box<dyn MediaSink>> {
-    MEDIA_SINK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
+    MEDIA_SINK.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Delivers a media-control request from outside the state machine, such as Android's
@@ -394,12 +391,23 @@ impl Remote {
     /// The cover to publish: the album art `Cover` resolves once it arrives, the thumbnail the
     /// track carries until then. Spotify ships a 64px thumbnail with a track, which is plenty
     /// for a list row and blurry in a desktop widget that draws it several times that size.
+    /// A local track is the exception, as in the fullscreen player: its own embedded cover
+    /// is already full resolution, and its album's large cover is the folder's or the first
+    /// track's art, which is another song's picture when the tracks carry their own.
     fn artwork_url<'a>(&self, track: &'a Track, cx: &'a App) -> Option<&'a str> {
-        track
+        let local = track.id.as_ref().is_some_and(TrackId::is_local)
+            || track
+                .cover
+                .as_deref()
+                .is_some_and(|cover| cover.starts_with("file://"));
+        let album = track
             .album_id
             .as_ref()
-            .and_then(|album| self.cover.read(cx).large_for(album))
-            .or(track.cover.as_deref())
+            .and_then(|album| self.cover.read(cx).large_for(album));
+        match local {
+            true => track.cover.as_deref().or(album),
+            false => album.or(track.cover.as_deref()),
+        }
     }
 
     /// Brings a remote cover into the cache and republishes the track with the file. The

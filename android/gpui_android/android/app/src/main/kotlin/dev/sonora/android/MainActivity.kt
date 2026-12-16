@@ -6,10 +6,12 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 
@@ -29,6 +31,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var surfaceView: SurfaceView
     private lateinit var bridge: SonoraBridge
     private var backCallback: OnBackPressedCallback? = null
+    private var lastBackAt = 0L
+    private var backToast: Toast? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,9 +79,9 @@ class MainActivity : ComponentActivity() {
         nativeInit(bridge, this)
         nativeOnLifecycle(NativePhase.FOREGROUND.ordinal)
 
-        // The system back gesture must reach Sonora's navigation stack, not finish the Activity
-        // from any screen. `PlatformWindow::set_back_handler` flips this on and off, so the
-        // root screen lets back exit normally.
+        // System back never navigates: forward and back inside the app are the in-app
+        // sideways gestures, so back only leaves, and only on a second press. See
+        // registerBackCallback.
         registerBackCallback()
     }
 
@@ -97,19 +101,40 @@ class MainActivity : ComponentActivity() {
         bridge.mediaPermissionResult(requestCode, grantResults)
     }
 
+    /**
+     * Back takes two presses to leave, from any screen: the first only says so, a second
+     * inside [BACK_EXIT_WINDOW_MS] finishes. Sheets and menus do not close on back either;
+     * they have their own dismiss gestures, and back meaning one thing everywhere is the
+     * point. The keyboard still takes the first back for itself, as Android routes that
+     * through the IME before it reaches this dispatcher.
+     */
     private fun registerBackCallback() {
-        val callback = object : OnBackPressedCallback(false) {
+        val callback = object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                nativeOnBack()
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackAt <= BACK_EXIT_WINDOW_MS) {
+                    backToast?.cancel()
+                    finish()
+                    return
+                }
+                lastBackAt = now
+                backToast?.cancel()
+                backToast = Toast.makeText(
+                    this@MainActivity,
+                    "もう一度押すと終了します",
+                    Toast.LENGTH_SHORT,
+                ).also { it.show() }
             }
         }
         backCallback = callback
         onBackPressedDispatcher.addCallback(this, callback)
     }
 
-    /** Called from Rust when the UI has something to go back to. */
+    /**
+     * Kept for the Rust side's `set_back_enabled`, which has no caller today. Back is
+     * always the two-press exit above, so there is nothing to flip.
+     */
     fun setBackEnabled(enabled: Boolean) {
-        runOnUiThread { backCallback?.isEnabled = enabled }
     }
 
     // ---- lifecycle -> AppLifecyclePhase -----------------------------------
@@ -179,7 +204,6 @@ class MainActivity : ComponentActivity() {
 
     private external fun nativeInit(bridge: SonoraBridge, context: android.content.Context)
     private external fun nativeOnLifecycle(phase: Int)
-    private external fun nativeOnBack()
     private external fun nativeOnTrimMemory(level: Int)
     private external fun nativeOnConfigurationChanged(density: Float, night: Boolean, refresh: Float)
     private external fun nativeShutdown()
@@ -196,5 +220,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** The Activity that currently owns the process-wide GPUI application. */
         private var current: java.lang.ref.WeakReference<MainActivity>? = null
+
+        /** How soon a second back press has to follow the first to leave. */
+        private const val BACK_EXIT_WINDOW_MS = 2_000L
     }
 }

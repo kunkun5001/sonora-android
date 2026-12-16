@@ -1,6 +1,7 @@
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{App, Context, MouseButton, Render, Window, div, px, svg};
+use input::OpenSearch;
 use router::{Destination, LibraryTab, SettingsPage, navigate, trail};
 use ui::{ActiveTheme as _, Label, Text, scroll_main_to_top};
 
@@ -149,6 +150,19 @@ impl Render for BottomTabs {
                                     .text_color(ink)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
+                                    })
+                                    // Holding the search tab opens search with the
+                                    // keyboard already in its field, where a tap only
+                                    // goes to the page. A held touch reaches here as
+                                    // a right press, the way every long press does,
+                                    // and its release clicks nothing, so the tap
+                                    // below never also fires.
+                                    .when(destination == Destination::Search, |this| {
+                                        this.on_mouse_down(MouseButton::Right, |_, window, cx| {
+                                            cx.stop_propagation();
+                                            window.prevent_default();
+                                            window.dispatch_action(Box::new(OpenSearch), cx);
+                                        })
                                     })
                                     .on_click(move |_, window, cx: &mut App| {
                                         // Re-tapping the tab on show glides its page back
