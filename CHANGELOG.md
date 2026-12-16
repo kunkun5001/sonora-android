@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pull the portrait player's cover down to fold it into the mini player; it shrinks
   toward the mini player under the finger as it goes.
 - Swipe the portrait mini player up to open the fullscreen player.
+- Swipe the portrait mini player or cover sideways to skip tracks; swiping
+  right goes to the track before, never back to this one's start.
 - Re-tapping the portrait tab on show scrolls its page back to the top.
 
 ### Changed
@@ -26,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Swiping the portrait mini player up works with a finger, not just a mouse.
 - Android no longer crashes on a slow start while something is playing.
 - Android no longer stops a few times right after an update.
 - Android scrolls with the mouse wheel and the Quest thumbstick.

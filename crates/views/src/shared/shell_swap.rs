@@ -1,5 +1,7 @@
 //! The cover flight and button handoff between the workspace and fullscreen player.
 
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Global, deferred};
 use ui::Button;
@@ -38,6 +40,51 @@ impl Default for ShellSwap {
             fade: 1.,
             room: 1.,
         }
+    }
+}
+
+/// How far a drag had already carried the shell move it asks for, left by the
+/// gesture just before it dispatches the toggle and taken by the root as it
+/// starts the move, so the spring carries on from the finger instead of
+/// starting over. `remaining` is how much of the move is still hidden, as the
+/// root's springs count it from 1 down to 0, and `speed` is how fast the drag
+/// was closing that gap, in remaining a second.
+#[derive(Clone, Copy)]
+pub(crate) struct ShellDrag {
+    remaining: f32,
+    speed: f32,
+    left_at: Instant,
+}
+
+impl Global for ShellDrag {}
+
+impl ShellDrag {
+    /// Leaves the drag's progress for the move the toggle is about to start.
+    /// `progress` is how much of the move the drag already made, from 0 to 1,
+    /// and `speed` how fast it was making it, in progress a second.
+    pub(crate) fn hand_over(progress: f32, speed: f32, cx: &mut App) {
+        cx.set_global(Self {
+            remaining: (1. - progress).clamp(0.05, 1.),
+            speed: speed.clamp(0., 3.),
+            left_at: Instant::now(),
+        });
+    }
+
+    /// Takes a drag's progress back out, so a move nobody dragged starts whole.
+    pub(crate) fn take(cx: &mut App) -> Option<Self> {
+        let drag = cx.try_global::<Self>().copied()?;
+        cx.remove_global::<Self>();
+        // The toggle a drag asks for moves at once; anything older is a drag
+        // whose move never happened, and it must not colour a later one.
+        (drag.left_at.elapsed() < Duration::from_secs(1)).then_some(drag)
+    }
+
+    /// The spring this drag hands the move to: standing where the finger left
+    /// it and already moving the way the finger was.
+    pub(crate) fn spring(self) -> ui::Sprung {
+        let mut spring = ui::Sprung::at(self.remaining);
+        spring.set_velocity(-self.speed);
+        spring
     }
 }
 

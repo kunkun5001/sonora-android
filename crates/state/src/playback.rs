@@ -3030,6 +3030,28 @@ impl Playback {
         self.load_after(&track, start, cx);
     }
 
+    /// Goes back one track, never restarting the current one the way
+    /// [`previous`](Self::previous) does a few seconds in: a swipe back means
+    /// the track before, wherever in this one the listener stands. With
+    /// nothing before it, it does nothing rather than seek to the start.
+    pub fn previous_track(&mut self, cx: &mut Context<Self>) {
+        if self.steer_shown(
+            |devices, remote, cx| devices.skip_device(&remote.device.id, false, cx),
+            cx,
+        ) {
+            return;
+        }
+        if self.listen_mode().wraps_back() && !self.queue.read(cx).has_previous() {
+            return self.last_station(cx);
+        }
+        self.fetch = None;
+        let start = self.burst();
+        let Some(track) = self.queue.update(cx, |queue, cx| queue.previous(cx)) else {
+            return;
+        };
+        self.load_after(&track, start, cx);
+    }
+
     /// Jumps within the queue of the device that still owns the displayed playback.
     pub fn jump_remote_queue(&self, pick: &crate::RemoteQueuePick, cx: &mut Context<Self>) {
         if let Some((devices, remote)) = self.steering(cx)

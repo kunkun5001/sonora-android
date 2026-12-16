@@ -35,7 +35,7 @@ use crate::shared::artist_links::ArtistLinks as _;
 use crate::shared::menus::{CardMenu, ItemMenu};
 use crate::shared::now_playing::{DetailsMode, title_page, track_details};
 use crate::shared::seek::{EndClock, SeekTime, clock_ems, moved};
-use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellSwap};
+use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellDrag, ShellSwap};
 use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::visualizer::{SpectrumLook, SpectrumView, VisualizerDrive};
 use crate::shared::volume::{
@@ -133,6 +133,10 @@ const SPRING_REST: f32 = 0.001;
 /// own terms for letting go.
 const PULL_FLING: Pixels = px(45.);
 const PULL_FLICK: f32 = 0.11;
+/// How far sideways the cover has to be swiped to skip a track on a flick
+/// alone, and how far a press may wander before its direction locks.
+const PULL_SIDE_FLICK: Pixels = px(20.);
+const PULL_LOCK: Pixels = px(8.);
 /// The pull over which the player fades to `PULL_FAINT` as it is dragged down.
 const PULL_FADE: Pixels = px(240.);
 const PULL_FAINT: f32 = 0.7;
@@ -232,6 +236,8 @@ pub struct FullscreenView {
     pull: Option<Pull>,
     /// A pull let go short of folding, springing the player back to its place.
     pull_back: Option<Sprung>,
+    /// A sideways swipe let go, springing the player back from beside its place.
+    pull_back_side: Option<Sprung>,
     /// Where a pull that folded the player left it, held while it fades out so it does
     /// not jump back to its place first.
     pull_held: Option<Pixels>,
@@ -245,14 +251,32 @@ pub struct FullscreenView {
     over_volume: Option<f32>,
 }
 
-/// A pull down on the portrait artwork tab, measured from where the press went down.
+/// Which way a pull on the portrait artwork tab locked: down folds the
+/// player into the mini player, sideways skips a track.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PullAxis {
+    Down,
+    Side,
+}
+
+/// A pull on the portrait artwork tab, measured from where the press went down.
 /// A touch pull and a mouse pull are told apart, since each hears only its own moves
 /// and release.
 struct Pull {
     origin: Point<Pixels>,
     began: Instant,
+    /// The way it locked once it travelled, so a diagonal pull answers one
+    /// gesture only.
+    axis: Option<PullAxis>,
     /// How far down the player stands from its place, never above it.
     offset: Pixels,
+    /// How far sideways the press stands from where it went down.
+    side: Pixels,
+    /// Where and when it last moved, and how fast it is moving in pixels a
+    /// millisecond, smoothed over the last few moves.
+    last: Point<Pixels>,
+    last_at: Instant,
+    velocity: Point<f32>,
     touch: bool,
 }
 
@@ -395,6 +419,7 @@ impl FullscreenView {
             volume_bar: ScrubberState::new("fullscreen-volume"),
             pull: None,
             pull_back: None,
+            pull_back_side: None,
             pull_held: None,
             pull_bounds: Rc::new(Cell::new(Bounds::default())),
             pull_released: None,
@@ -419,6 +444,7 @@ impl FullscreenView {
             true => {
                 self.pull = None;
                 self.pull_back = None;
+                self.pull_back_side = None;
                 self.pull_held = None;
                 self.flip(true);
                 self.hidden = SpringState {
@@ -934,53 +960,119 @@ impl FullscreenView {
             }
         }
         self.pull_back = None;
+        self.pull_back_side = None;
         self.pull_held = None;
         self.pull = Some(Pull {
             origin: position,
             began: Instant::now(),
+            axis: None,
             offset: Pixels::ZERO,
+            side: Pixels::ZERO,
+            last: position,
+            last_at: Instant::now(),
+            velocity: Point::default(),
             touch,
         });
         true
     }
 
-    /// Follows a pull: the player stands as far below its place as the press has come
-    /// down, and no higher than its place on the way back up.
+    /// Follows a pull: the first clear direction locks it, down or sideways.
+    /// Locked down, the player stands as far below its place as the press has
+    /// come down, and no higher than its place on the way back up; locked
+    /// sideways, it stands beside its place toward the track it will skip to.
     fn pull_move(&mut self, position: Point<Pixels>, touch: bool, cx: &mut Context<Self>) {
         let Some(pull) = self.pull.as_mut().filter(|pull| pull.touch == touch) else {
             return;
         };
-        let offset = (position.y - pull.origin.y).max(Pixels::ZERO);
-        if offset != pull.offset {
+        let now = Instant::now();
+        let millis = now.duration_since(pull.last_at).as_secs_f32() * 1000.;
+        if millis > 0. {
+            let step = position - pull.last;
+            pull.velocity = gpui::point(
+                pull.velocity.x * 0.5 + step.x / px(1.) / millis * 0.5,
+                pull.velocity.y * 0.5 + step.y / px(1.) / millis * 0.5,
+            );
+        }
+        pull.last = position;
+        pull.last_at = now;
+        let dx = position.x - pull.origin.x;
+        let dy = position.y - pull.origin.y;
+        if pull.axis.is_none() {
+            pull.axis = match (
+                dy > PULL_LOCK && dy > dx.abs() * 1.5,
+                dx.abs() > PULL_LOCK && dx.abs() > dy.abs() * 1.5,
+            ) {
+                (true, _) => Some(PullAxis::Down),
+                (_, true) => Some(PullAxis::Side),
+                _ => None,
+            };
+        }
+        let (offset, side) = match pull.axis {
+            Some(PullAxis::Down) => (dy.max(Pixels::ZERO), Pixels::ZERO),
+            Some(PullAxis::Side) => (Pixels::ZERO, dx),
+            None => (Pixels::ZERO, Pixels::ZERO),
+        };
+        if offset != pull.offset || side != pull.side {
             pull.offset = offset;
+            pull.side = side;
             cx.notify();
         }
     }
 
-    /// Ends a pull: far or fast enough down folds the player into the mini player the
-    /// leave button's way, and anything shorter springs it back to its place. Answers
-    /// whether a pull was under way.
+    /// Ends a pull: far or fast enough down folds the player into the mini
+    /// player the leave button's way, handing the closing move the progress
+    /// and speed the pull had made; sideways skips to the next track or back
+    /// to the one before it, never a restart. Anything shorter springs the
+    /// player back to its place. Answers whether a pull was under way.
     fn pull_end(&mut self, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pull) = self.pull.take_if(|pull| pull.touch == touch) else {
             return false;
         };
         let travel = pull.offset / px(1.);
-        if pull.offset > px(4.) {
+        let side = pull.side / px(1.);
+        if pull.offset > px(4.) || pull.side.abs() > px(4.) {
             self.pull_released = Some(Instant::now());
         }
         let millis = pull.began.elapsed().as_secs_f32() * 1000.;
-        let flung =
-            pull.offset >= PULL_FLING || (travel > 0. && travel / millis.max(1.) > PULL_FLICK);
-        match flung {
-            true => {
-                self.pull_held = Some(pull.offset);
-                window.dispatch_action(Box::new(ToggleFullscreen), cx);
+        match pull.axis {
+            Some(PullAxis::Side) => {
+                let flung = pull.side.abs() >= PULL_FLING
+                    || (pull.side.abs() >= PULL_SIDE_FLICK
+                        && side.abs() / millis.max(1.) > PULL_FLICK);
+                if flung {
+                    // Left is the next track; right is the one before it.
+                    self.playback
+                        .update(cx, |playback, cx| match pull.side < Pixels::ZERO {
+                            true => playback.next(cx),
+                            false => playback.previous_track(cx),
+                        });
+                }
+                if side != 0. {
+                    self.pull_back_side = Some(Sprung::at(side));
+                    cx.notify();
+                }
             }
-            false if travel > 0. => {
-                self.pull_back = Some(Sprung::at(travel));
-                cx.notify();
+            _ => {
+                let flung = pull.offset >= PULL_FLING
+                    || (travel > 0. && travel / millis.max(1.) > PULL_FLICK);
+                match flung {
+                    true => {
+                        self.pull_held = Some(pull.offset);
+                        // The closing spring carries on from where the pull
+                        // had got to, at the speed the finger was moving:
+                        // half the move over the pull's own fade span.
+                        let progress = (travel / (PULL_FADE / px(1.)) * 0.5).min(0.75);
+                        let speed = (pull.velocity.y * 1000. * 0.5 / (PULL_FADE / px(1.))).max(0.);
+                        ShellDrag::hand_over(progress, speed, cx);
+                        window.dispatch_action(Box::new(ToggleFullscreen), cx);
+                    }
+                    false if travel > 0. => {
+                        self.pull_back = Some(Sprung::at(travel));
+                        cx.notify();
+                    }
+                    false => {}
+                }
             }
-            false => {}
         }
         true
     }
@@ -992,6 +1084,7 @@ impl FullscreenView {
         if !portrait(window) || self.panel.is_some() {
             self.pull = None;
             self.pull_back = None;
+            self.pull_back_side = None;
             self.pull_held = None;
             return Pixels::ZERO;
         }
@@ -1014,6 +1107,28 @@ impl FullscreenView {
             self.pull_back = None;
         }
         px(at.max(0.))
+    }
+
+    /// How far beside its place the player stands for a sideways swipe,
+    /// following the press while one is under way and springing back once it
+    /// is let go, whether it skipped a track or fell short.
+    fn pull_side_offset(&mut self, window: &mut Window, cx: &App) -> Pixels {
+        if !portrait(window) || self.panel.is_some() {
+            self.pull_back_side = None;
+            return Pixels::ZERO;
+        }
+        if let Some(pull) = &self.pull {
+            return pull.side;
+        }
+        let Some(back) = self.pull_back_side.as_mut() else {
+            return Pixels::ZERO;
+        };
+        let at = back.follow(0., Springs::RESPONSIVE, PULL_REST, window, cx);
+        if at.abs() <= PULL_REST {
+            self.pull_back_side = None;
+            return Pixels::ZERO;
+        }
+        px(at)
     }
 
     /// Listens across the whole window while a pull is under way, so it keeps following
@@ -1337,6 +1452,7 @@ impl FullscreenView {
                 false,
                 DetailsMode::Fullscreen,
                 Self::menu_at,
+                None,
                 cx,
             )
         });
@@ -2115,6 +2231,7 @@ impl Render for FullscreenView {
         let portrait_cover = portrait(window) && narrow && self.panel.is_none();
         let pullable = portrait(window) && self.panel.is_none();
         let pull_offset = self.pull_offset(window, cx);
+        let pull_side = self.pull_side_offset(window, cx);
         let split = !narrow && self.panel.is_some();
         self.watch(window, cx);
         // The zone along the bottom is gone from `Room::Wide` up and never says the pointer left.
@@ -2430,15 +2547,24 @@ impl Render for FullscreenView {
             // as it goes, so it reads as folding into the mini player under the
             // finger. Paint only: layout and hitboxes stand where they were, and the
             // pull hears its moves across the window either way.
-            .when(pull_offset > Pixels::ZERO, |this| {
-                let faded = (pull_offset / PULL_FADE).clamp(0., 1.);
-                let span = (viewport.height * PULL_SHRINK_SPAN).max(px(1.));
-                let shrunk = (pull_offset / span).clamp(0., 1.);
-                this.layer_translate(gpui::point(Pixels::ZERO, pull_offset * PULL_FOLLOW))
+            .when(
+                pull_offset > Pixels::ZERO || pull_side != Pixels::ZERO,
+                |this| {
+                    let faded = (pull_offset / PULL_FADE).clamp(0., 1.);
+                    let span = (viewport.height * PULL_SHRINK_SPAN).max(px(1.));
+                    let shrunk = (pull_offset / span).clamp(0., 1.);
+                    // Sideways, the player follows part of the way and fades a
+                    // little, so the swipe shows before it skips.
+                    let side_faded = (pull_side.abs() / PULL_FADE).clamp(0., 1.);
+                    this.layer_translate(gpui::point(
+                        pull_side * PULL_FOLLOW,
+                        pull_offset * PULL_FOLLOW,
+                    ))
                     .layer_scale(1. - (1. - PULL_SHRUNK) * shrunk)
                     .layer_scale_origin(gpui::point(0.07, 1.))
-                    .opacity(1. - (1. - PULL_FAINT) * faded)
-            })
+                    .opacity((1. - (1. - PULL_FAINT) * faded) * (1. - 0.15 * side_faded))
+                },
+            )
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 // The release of a pull clicks here too; two pulls in a row are not a
                 // double click asking for the window's fullscreen.

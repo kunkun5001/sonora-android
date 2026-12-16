@@ -1,7 +1,11 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window, div,
+    App, Bounds, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
+    canvas, div,
 };
 use i18n::t;
 use music::features::TrackOpensDetails;
@@ -37,13 +41,16 @@ pub(crate) enum DetailsMode {
 /// bar has it, so the two read as one. Its two lines are spaced like a track row's stacked title
 /// and artists. `centered` keeps the title centred without moving the
 /// heart into it, and a right click on the title calls `open_menu`. `mode` says where the
-/// block stands; see [`DetailsMode`].
+/// block stands; see [`DetailsMode`]. `actions_bounds`, when given, hears
+/// where the heart's row last drew, for a gesture over the whole block that
+/// has to leave the heart its own tap.
 pub(crate) fn track_details<V: 'static>(
     track: Option<&music::Track>,
     playback: &Entity<Playback>,
     centered: bool,
     mode: DetailsMode,
     open_menu: OpenMenu<V>,
+    actions_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
     let theme = cx.theme();
@@ -95,10 +102,18 @@ pub(crate) fn track_details<V: 'static>(
     };
     let actions = div()
         .id("now-playing-actions")
+        .relative()
         .flex()
         .flex_none()
         .items_center()
         .gap_1()
+        .when_some(actions_bounds, |this, bounds| {
+            this.child(
+                canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+        })
         // In the mini player the block around this opens the fullscreen player on click;
         // the heart's own click must not bubble up into that.
         .when(mode == DetailsMode::PortraitMini, |this| {

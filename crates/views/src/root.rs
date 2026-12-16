@@ -36,7 +36,7 @@ use crate::shared::menus::CardMenu;
 use crate::shared::overlay::Overlays;
 use crate::shared::playlist_editor::PlaylistEditor;
 use crate::shared::powerbar::{Powerbar, PowerbarEvent};
-use crate::shared::shell_swap::{Phase, ShellSwap};
+use crate::shared::shell_swap::{Phase, ShellDrag, ShellSwap};
 use crate::shared::shelved::routed;
 use crate::shared::smart_playlist::SmartPlaylistEditor;
 use crate::shared::soloist::SoloistSetup;
@@ -961,6 +961,9 @@ impl Root {
         self.shell_leave = None;
         self.shell_left = false;
 
+        // A drag that asked for this move left how far it had already carried
+        // it; taken either way, so it never leaks into a later move.
+        let drag = ShellDrag::take(cx);
         let next = RootView::of(&destination);
         let moving = next != self.view;
         if moving || next == RootView::Fullscreen || cx.reduce_motion() {
@@ -978,10 +981,13 @@ impl Root {
                     },
                     ..ShellSwap::global(cx)
                 });
+                // Dragged here, the spring stands where the finger left it and
+                // keeps its speed; a button or a key starts the move whole.
+                let spring = drag.map_or_else(|| Sprung::at(1.), ShellDrag::spring);
                 match next {
-                    RootView::Fullscreen => self.shell_zoom = Some(Sprung::at(1.)),
+                    RootView::Fullscreen => self.shell_zoom = Some(spring),
                     RootView::Workspace => {
-                        self.shell_leave = Some(Sprung::at(1.));
+                        self.shell_leave = Some(spring);
                         self.reveal_shell(cx);
                     }
                 }
