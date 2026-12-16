@@ -566,9 +566,13 @@ impl PlayerBar {
     }
 
     /// The track a sideways swipe is about to skip to, peeking in from the
-    /// side it will come from while the finger is still down: cover and
-    /// title at the row's end, fading and sliding in with the swipe. No
-    /// preview where the queue cannot say what is that way.
+    /// side it will come from while the finger is still down. It stands in
+    /// the cover and title block's own slot — same cover, same lines, clear
+    /// of the heart and play button — and slides in with the block's own
+    /// follow, closing the rest of the slot as the swipe progresses, so it
+    /// reads as the next page arriving rather than a card clipped at the
+    /// row's end under the buttons. No preview where the queue cannot say
+    /// what is that way.
     fn mini_preview(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let swipe = self
             .mini_swipe
@@ -580,42 +584,41 @@ impl PlayerBar {
         }
         let track = preview_track(&self.playback, dx < 0., cx)?;
         let theme = cx.theme();
-        let shown = (dx.abs() / 120.).clamp(0., 1.);
+        let progress = ((dx.abs() - SWIPE_TAP_SLOP / px(1.)) / 64.).clamp(0., 1.);
         let cover = Self::cover(window, cx);
         // Left is the next track, which peeks in from the right; right is
         // the one before, from the left.
-        let from_right = dx < 0.;
-        let slide = px((1. - shown)
-            * 48.
-            * match from_right {
-                true => 1.,
-                false => -1.,
-            });
+        let from = match dx < 0. {
+            true => 1.,
+            false => -1.,
+        };
+        // The slot the block fills: the row less its padding and the heart
+        // and play cluster at its end.
+        let cluster = theme.metrics.control * 2. + window.rem_size() * 1.5;
+        let slot = window.viewport_size().width - window.rem_size() * 0.75 - cluster;
+        let slide = Self::mini_follow(swipe).x + slot * (0.85 * (1. - progress)) * from;
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
-                .px_3()
-                .when_else(
-                    from_right,
-                    |this| this.justify_end(),
-                    |this| this.justify_start(),
-                )
-                .opacity(shown)
+                .pl_3()
+                .pr(cluster)
+                .opacity(progress)
                 .layer_translate(gpui::point(slide, Pixels::ZERO))
                 .child(
                     div()
                         .flex()
+                        .flex_1()
                         .items_center()
                         .gap(rems(COVER_GAP))
-                        .max_w(gpui::relative(0.6))
                         .min_w_0()
                         .child(Artwork::new(track.cover.clone()).size(cover))
                         .child(
                             div()
                                 .flex()
+                                .flex_1()
                                 .flex_col()
                                 .min_w_0()
                                 .child(
@@ -920,7 +923,17 @@ impl PlayerBar {
             // the tracker below follows. The heart stops its own click from
             // reaching here, and the transport and seek bar stand outside.
             .when(portrait, |this| {
+                // Sideways, the preview page slides into this block's slot;
+                // the block gives way as it arrives instead of the two
+                // titles standing over each other.
+                let side = self
+                    .mini_swipe
+                    .as_ref()
+                    .filter(|swipe| swipe.axis == Some(MiniAxis::Side))
+                    .map(|swipe| ((swipe.offset.x.abs() - SWIPE_TAP_SLOP) / px(64.)).clamp(0., 1.))
+                    .unwrap_or(0.);
                 this.relative()
+                    .opacity(1. - 0.6 * side)
                     .when(swipe_follow != Point::default(), |this| {
                         this.layer_translate(swipe_follow)
                     })

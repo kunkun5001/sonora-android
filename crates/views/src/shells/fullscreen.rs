@@ -2288,12 +2288,22 @@ impl Render for FullscreenView {
                 let left =
                     cover.left() - origin.x + (cover.size.width + theme.metrics.pad * 2.) * sign;
                 let top = cover.top() - origin.y;
+                // The portrait cover is two thirds of the window wide, so a
+                // page standing a cover's width over starts mostly off-screen
+                // and the commit distance alone never brings its title in.
+                // The preview closes part of that page gap as the swipe
+                // progresses, so its title is readable before the skip
+                // commits; the player's own follow carries both the rest of
+                // the way, and the preview fades in over the same span.
+                let progress = ((side.abs() - PULL_LOCK / px(1.)) / 82.).clamp(0., 1.);
+                let close = cover.size.width * (0.45 * progress) * -sign;
                 Some(
                     div()
                         .absolute()
                         .left(left)
                         .top(top)
-                        .opacity((side.abs() / 140.).clamp(0., 1.))
+                        .opacity(progress)
+                        .layer_translate(gpui::point(close, Pixels::ZERO))
                         .child(preview_card(&track, cover.size.width, cx))
                         .into_any_element(),
                 )

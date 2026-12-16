@@ -46,35 +46,47 @@ pub(crate) fn preview_track(
     }
 }
 
-/// The preview itself: the track's cover `side` across with its title and
-/// artist under it, centred, for the fullscreen player's swipe. The mini
-/// player sets its own row-sized version beside the row it slides.
+/// The preview itself: a replica of the fullscreen player's cover and meta
+/// column — the cover `side` across, then the title and artist at the meta
+/// row's own sizes and gaps, centred — so the incoming page lines up with
+/// the one it replaces instead of floating beside it as a smaller card.
+/// The mini player sets its own row-sized version in the row's slot.
 pub(crate) fn preview_card(track: &music::Track, side: Pixels, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .flex()
         .flex_col()
         .items_center()
-        .gap_2()
+        .gap_5()
         .w(side)
         .child(Artwork::new(track.cover.clone()).size(side))
         .child(
             div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
                 .w_full()
                 .min_w_0()
-                .truncate()
-                .text_center()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(SharedString::from(track.name.clone())),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .truncate()
-                .text_center()
-                .text_size(theme.text(ui::Text::Small))
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from(track.artists.clone())),
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .text_size(theme.text(ui::Text::Title))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(SharedString::from(track.name.clone())),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .text_size(theme.text(ui::Text::Body))
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(track.artists.clone())),
+                ),
         )
 }
