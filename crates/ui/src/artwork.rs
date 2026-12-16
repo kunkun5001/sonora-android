@@ -81,6 +81,10 @@ const DECODERS: usize = 2;
 /// is all it takes for anything still on screen to ask for its cover again, and that
 /// redraw is already on its way when the batch is condemned.
 const REPRIEVE: Duration = Duration::from_millis(250);
+/// How long a failed cover load is kept before it is tried again. A local cover's file can
+/// be missing for a moment while a scan rewrites it, and holding the failure for good would
+/// leave the placeholder up for the rest of the run at that size.
+const ERROR_RETRY: Duration = Duration::from_secs(30);
 /// How many cover palettes are kept. Each one is two colours, so the map costs
 /// nothing beside the frames, and holding them past an eviction is what keeps a
 /// button its colour while its cover is decoded again.
@@ -573,6 +577,10 @@ struct ArtworkCache {
     condemned_soft: Vec<Arc<RenderImage>>,
     condemned_at: Option<Instant>,
     pending: HashMap<ArtworkKey, Instant>,
+    /// Whether a cover was turned away because every load slot was taken. It started no
+    /// load of its own, so nothing would wake it when a slot frees; the next cover to land
+    /// redraws the windows instead.
+    starved: bool,
     soft: HashMap<ArtworkKey, Soft>,
     softening: Softening,
     /// The palette of every cover decoded this run, kept apart from the frames
@@ -600,6 +608,7 @@ impl ArtworkCache {
             condemned_soft: Vec::new(),
             condemned_at: None,
             pending: HashMap::new(),
+            starved: false,
             soft: HashMap::new(),
             softening: Softening::default(),
             tints: HashMap::new(),
@@ -644,6 +653,9 @@ impl ArtworkCache {
 
         self.trim(cx);
         self.arm_sweep(cx);
+        if std::mem::take(&mut self.starved) {
+            cx.refresh_windows();
+        }
     }
 
     /// Drops the palettes of covers no longer held, once the map has grown past
@@ -973,8 +985,20 @@ impl ArtworkCache {
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let key = (resource.clone(), edge);
         if let Some(cached) = self.held.get_mut(&key) {
-            cached.used = Instant::now();
-            return Some(cached.value.clone());
+            // A failure ages from when it landed, not from when it was last drawn, so it
+            // can be tried again once it is old enough.
+            if cached.value.is_ok() {
+                cached.used = Instant::now();
+                return Some(cached.value.clone());
+            }
+            if cached.used.elapsed() <= ERROR_RETRY {
+                return Some(cached.value.clone());
+            }
+            self.held.remove(&key);
+            cx.remove_asset::<ArtworkResourceLoader>(&ArtworkSource {
+                resource: resource.clone(),
+                edge,
+            });
         }
         // Still on screen after all, so it goes back in the cache rather than being dropped.
         if let Some(mut cached) = self.condemned.remove(&key) {
@@ -996,6 +1020,7 @@ impl ArtworkCache {
         if !self.pending.contains_key(&key) && self.pending.len() >= room {
             self.reap_pending(window, cx);
             if self.pending.len() >= room {
+                self.starved = true;
                 return None;
             }
         }
@@ -1042,10 +1067,20 @@ impl ArtworkCache {
     /// draw while the one at `edge` loads. A resize that moves a cover to the next edge step
     /// keeps it on screen instead of flashing the skeleton.
     fn stand_in(&mut self, resource: &Resource, edge: u32) -> Option<Arc<RenderImage>> {
-        let held = self.held.stand_in(resource, edge)?;
-        let cached = self.held.get_mut(&(resource.clone(), held))?;
-        cached.used = Instant::now();
-        cached.value.clone().ok()
+        if let Some(held) = self.held.stand_in(resource, edge) {
+            let cached = self.held.get_mut(&(resource.clone(), held))?;
+            cached.used = Instant::now();
+            return cached.value.clone().ok();
+        }
+        // A decode condemned by a trim is still whole until its reprieve runs out, and
+        // drawing it here is what keeps a cover on screen while its own size reloads.
+        self.condemned
+            .iter()
+            .filter(|((held_resource, held_edge), cached)| {
+                held_resource == resource && near(*held_edge, edge) && cached.value.is_ok()
+            })
+            .max_by_key(|((_, held_edge), _)| *held_edge)
+            .and_then(|(_, cached)| cached.value.clone().ok())
     }
 }
 
@@ -1544,7 +1579,15 @@ impl RenderOnce for Artwork {
                                     cache.prepare(&resource, edge, soft, image, cx)
                                 })
                                 .map(Ok),
-                            Err(error) => Some(Err(error)),
+                            // Another size of the same cover may already be decoded, as
+                            // the big cover is while a panel's small one loads. Drawing
+                            // it beats the placeholder while this size is retried.
+                            Err(error) => match soft {
+                                true => Some(Err(error)),
+                                false => cache
+                                    .update(cx, |cache, _| cache.stand_in(&resource, edge))
+                                    .map_or(Some(Err(error)), |image| Some(Ok(image))),
+                            },
                         }
                     }
                 }));
