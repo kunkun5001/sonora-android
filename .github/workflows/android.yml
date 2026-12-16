@@ -10,7 +10,7 @@ permissions:
 
 env:
   GPUI_REPO: https://github.com/sonorahq/gpui.git
-  GPUI_REF: 2dec30604ae1f0bb135788f45348f152d5a59ae5
+  GPUI_REF: 469cee3ae1d5b6156f77a36ec01c3a60b94b6997
   NDK_VERSION: 28.0.13004108
   RUST_TOOLCHAIN: 1.100.0
   # Override gpui/rust-toolchain.toml (pins 1.98.1, which lacks DropGuard
