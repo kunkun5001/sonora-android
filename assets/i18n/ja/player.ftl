@@ -76,6 +76,11 @@ devices-session-people = { $count ->
    *[other] このセッションには{ $count }人が参加しています
     }
 fullscreen-artwork = アートワーク
+player-from-album = アルバムから再生中
+player-from-playlist = プレイリストから再生中
+player-from-artist = アーティストから再生中
+player-from-radio = ラジオから再生中
+player-from-library = ライブラリから再生中
 fullscreen-panels = 再生画面の表示
 
 # play button

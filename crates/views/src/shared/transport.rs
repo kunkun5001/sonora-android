@@ -1,6 +1,6 @@
 use gpui::accesskit::Toggled;
 use gpui::prelude::*;
-use gpui::{App, Entity, SharedString, Window, div};
+use gpui::{App, Entity, Pixels, SharedString, Window, div, px};
 use i18n::t;
 use state::{Held, ListenMode, Playback, Repeat, Sonora};
 use ui::{ActiveTheme as _, Button, Side};
@@ -28,7 +28,15 @@ pub(crate) struct Transport {
     playback: Entity<Playback>,
     big: bool,
     compact: bool,
+    /// The portrait player's row: plain glyphs a step up, the play button
+    /// largest, the way a phone player sets them.
+    phone: bool,
 }
+
+/// How large the portrait player's play button stands, and the glyphs around it.
+const PHONE_PLAY: Pixels = px(52.);
+const PHONE_STEP: Pixels = px(44.);
+const PHONE_SIDE: Pixels = px(40.);
 
 impl LikeButton {
     pub(crate) fn new(track: Option<&music::Track>, playback: &Entity<Playback>, cx: &App) -> Self {
@@ -94,11 +102,18 @@ impl Transport {
             playback: playback.clone(),
             big: false,
             compact: false,
+            phone: false,
         }
     }
 
     pub(crate) fn big(mut self, big: bool) -> Self {
         self.big = big;
+        self
+    }
+
+    /// Sets the row at phone size, for the portrait player's artwork tab.
+    pub(crate) fn phone(mut self, phone: bool) -> Self {
+        self.phone = phone;
         self
     }
 
@@ -120,19 +135,23 @@ struct Waiting {
 
 impl RenderOnce for Transport {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (playback, big, compact) = (&self.playback, self.big, self.compact);
+        let (playback, big, compact, phone) = (&self.playback, self.big, self.compact, self.phone);
         let frosted = big && ambient::shown(cx);
         let waiting = waiting(cx);
 
         div()
             .flex()
             .items_center()
-            .gap_2()
-            .when(!compact, |this| this.child(shuffle(playback, frosted, cx)))
-            .child(previous(playback, frosted, waiting.as_ref(), cx))
-            .child(toggle(playback, big, frosted, waiting.as_ref(), cx))
-            .child(next(playback, frosted, waiting.as_ref(), cx))
-            .when(!compact, |this| this.child(repeat(playback, frosted, cx)))
+            .when_else(phone, |this| this.gap_4(), |this| this.gap_2())
+            .when(!compact, |this| {
+                this.child(shuffle(playback, frosted, phone, cx))
+            })
+            .child(previous(playback, frosted, phone, waiting.as_ref(), cx))
+            .child(toggle(playback, big, frosted, phone, waiting.as_ref(), cx))
+            .child(next(playback, frosted, phone, waiting.as_ref(), cx))
+            .when(!compact, |this| {
+                this.child(repeat(playback, frosted, phone, cx))
+            })
     }
 }
 
@@ -164,6 +183,7 @@ fn toggle(
     playback: &Entity<Playback>,
     big: bool,
     frosted: bool,
+    phone: bool,
     waiting: Option<&Waiting>,
     cx: &App,
 ) -> Button {
@@ -187,7 +207,8 @@ fn toggle(
     let button = Button::new("play-pause")
         .ghost()
         .when(frosted, Button::frosted)
-        .when(!big, Button::small)
+        .when(!big && !phone, Button::small)
+        .when(phone, |button| button.size(PHONE_PLAY).icon_size(px(36.)))
         .icon(icon)
         .tooltip_above(tooltip)
         .disabled(idle)
@@ -199,7 +220,7 @@ fn toggle(
     waited(button, waiting, true)
 }
 
-fn shuffle(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+fn shuffle(playback: &Entity<Playback>, frosted: bool, phone: bool, cx: &App) -> Button {
     let theme = *cx.theme();
     let on = playback.read(cx).shown_shuffle(cx);
     let live = playback.read(cx).shown_listen_mode(cx).live();
@@ -208,7 +229,8 @@ fn shuffle(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
     Button::new("shuffle")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!phone, Button::small)
+        .when(phone, |button| button.size(PHONE_SIDE).icon_size(px(24.)))
         .icon("icons/shuffle.svg")
         .indicator(on)
         .aria_toggled(Toggled::from(on))
@@ -223,7 +245,7 @@ fn shuffle(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
         })
 }
 
-fn repeat(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
+fn repeat(playback: &Entity<Playback>, frosted: bool, phone: bool, cx: &App) -> Button {
     let theme = *cx.theme();
     let repeat = playback.read(cx).shown_repeat(cx);
     let live = playback.read(cx).shown_listen_mode(cx).live();
@@ -232,7 +254,8 @@ fn repeat(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
     Button::new("repeat")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!phone, Button::small)
+        .when(phone, |button| button.size(PHONE_SIDE).icon_size(px(24.)))
         .icon(match repeat {
             Repeat::One => "icons/repeat-one.svg",
             _ => "icons/repeat.svg",
@@ -257,6 +280,7 @@ fn repeat(playback: &Entity<Playback>, frosted: bool, cx: &App) -> Button {
 fn previous(
     playback: &Entity<Playback>,
     frosted: bool,
+    phone: bool,
     waiting: Option<&Waiting>,
     cx: &App,
 ) -> Button {
@@ -273,7 +297,8 @@ fn previous(
     let button = Button::new("previous")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!phone, Button::small)
+        .when(phone, |button| button.size(PHONE_STEP).icon_size(px(28.)))
         .icon("icons/skip-back.svg")
         .belt(Side::Left)
         .tooltip_above(match live {
@@ -287,7 +312,13 @@ fn previous(
     waited(button, waiting, waiting.is_some_and(|held| held.moving_on))
 }
 
-fn next(playback: &Entity<Playback>, frosted: bool, waiting: Option<&Waiting>, cx: &App) -> Button {
+fn next(
+    playback: &Entity<Playback>,
+    frosted: bool,
+    phone: bool,
+    waiting: Option<&Waiting>,
+    cx: &App,
+) -> Button {
     let enabled = playback.read(cx).can_next(cx);
     let live = playback.read(cx).shown_listen_mode(cx).live();
     let playback = playback.clone();
@@ -295,7 +326,8 @@ fn next(playback: &Entity<Playback>, frosted: bool, waiting: Option<&Waiting>, c
     let button = Button::new("next")
         .ghost()
         .when(frosted, Button::frosted)
-        .small()
+        .when(!phone, Button::small)
+        .when(phone, |button| button.size(PHONE_STEP).icon_size(px(28.)))
         .icon("icons/skip-forward.svg")
         .belt(Side::Right)
         .tooltip_above(match live {

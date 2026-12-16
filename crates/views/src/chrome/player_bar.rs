@@ -27,7 +27,7 @@ use crate::chrome::timeline::{Released, Timeline};
 use crate::chrome::{jam, members};
 use crate::shared::ahead::LinkAhead as _;
 use crate::shared::menus::ItemMenu;
-use crate::shared::now_playing::track_details;
+use crate::shared::now_playing::{DetailsMode, track_details};
 use crate::shared::pins::Pinned as _;
 use crate::shared::seek::moved;
 use crate::shared::shell_swap::{COVER_FLIGHT, Phase, ShellSwap};
@@ -404,6 +404,7 @@ impl PlayerBar {
             }
             None => t!("player-nothing-playing"),
         };
+        let portrait = super::portrait(window);
         div()
             .id("now-playing")
             .role(Role::Group)
@@ -413,19 +414,31 @@ impl PlayerBar {
             .gap(rems(COVER_GAP))
             .flex_1()
             .min_w_0()
+            // The portrait mini player opens the fullscreen player from its cover and
+            // title block, the way a phone mini player does. The heart stops its own
+            // click from reaching here, and the transport and seek bar stand outside.
+            .when(portrait, |this| {
+                this.cursor_pointer().on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(ToggleFullscreen), cx)
+                })
+            })
             .child(Self::tuck(
                 self.artwork(window, cx),
                 Self::cover(window, cx),
                 Self::cover_room(cx),
                 window,
             ))
-            .when(room, |this| this.child(self.details(cx)))
+            .when(room, |this| this.child(self.details(window, cx)))
     }
 
     /// The title and artist block beside the cover.
-    fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn details(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.playback.read(cx).shown_track(cx);
-        track_details(shown.as_ref(), &self.playback, false, Self::menu_at, cx)
+        let mode = match super::portrait(window) {
+            true => DetailsMode::PortraitMini,
+            false => DetailsMode::Bar,
+        };
+        track_details(shown.as_ref(), &self.playback, false, mode, Self::menu_at, cx)
             .flex_1()
             .min_w_0()
     }
@@ -434,7 +447,8 @@ impl PlayerBar {
         self.open_playing_menu(position, cx);
     }
 
-    /// The playing cover keeps its album link and context menu in every layout.
+    /// The playing cover keeps its album link and context menu in every layout but the
+    /// portrait mini player, where a tap on it opens the fullscreen player instead.
     fn artwork(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let artwork = Self::cover(window, cx);
@@ -458,7 +472,9 @@ impl PlayerBar {
             .relative()
             .when_some(track.and_then(|track| track.pin()), Pinnable::pin)
             .when_some(
-                track.and_then(|track| track.album_id.clone()),
+                track
+                    .and_then(|track| track.album_id.clone())
+                    .filter(|_| !super::portrait(window)),
                 |this, album| this.link_ahead(Destination::Album(album.text().into())),
             )
             .when_some(album, |this, album| this.aria_label(album))
@@ -550,8 +566,9 @@ impl PlayerBar {
     /// foot.
     fn slim(window: &Window, cx: &App) -> bool {
         let layout = Self::layout(cx);
-        Self::floating(window, cx)
-            || (layout == PlayerBarLayout::Minimal && !Self::stacked(window, layout))
+        !super::portrait(window)
+            && (Self::floating(window, cx)
+                || (layout == PlayerBarLayout::Minimal && !Self::stacked(window, layout)))
     }
 
     /// How tall `layout` stands in one row along the window's foot.
@@ -676,7 +693,12 @@ impl PlayerBar {
             PlayerBarIsland::Fits => true,
         };
         let room = window.viewport_size().width - Self::clear(cx) * 2.;
-        wanted && !Self::stacked(window, layout) && room >= Self::island_least(layout, window, cx)
+        // Portrait stands the floating mini player over the bottom tabs instead, whatever
+        // the island settings say, so the island path never runs there.
+        !super::portrait(window)
+            && wanted
+            && !Self::stacked(window, layout)
+            && room >= Self::island_least(layout, window, cx)
     }
 
     /// How far below its place in a full-height bar the fullscreen button sits, which is where
@@ -711,6 +733,13 @@ impl PlayerBar {
     /// island's pill with the clear space around it while the bar floats, and the bar's own
     /// height otherwise.
     pub(crate) fn height(window: &Window, cx: &gpui::App) -> Pixels {
+        // The portrait mini player always stands one row tall, at any width, so the
+        // workspace reserves that height for it even where the bar's own width
+        // rules would stack it into two.
+        if super::portrait(window) {
+            let theme = *cx.theme();
+            return ui::snapped(theme.metrics.row + theme.metrics.pad * 2., window);
+        }
         match Self::floating(window, cx) {
             true => ui::snapped(Self::slim_height(cx) + Self::clear(cx) * 2., window),
             false => Self::strip_height(window, cx),
@@ -803,7 +832,8 @@ impl PlayerBar {
         let theme = cx.theme();
         let layout = Self::layout(cx);
         let small = matches!(layout, PlayerBarLayout::Compact | PlayerBarLayout::Minimal);
-        let side = match small && !Self::stacked(window, layout) {
+        let side = match small && !Self::stacked(window, layout) && !super::portrait(window)
+        {
             true => theme.metrics.thumb,
             false => theme.metrics.row,
         };
@@ -858,6 +888,7 @@ impl PlayerBar {
             .read(cx)
             .player_bar_translucent();
         let island = Self::floating(window, cx);
+        let portrait = super::portrait(window);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let radius = crate::chrome::window_radius(Sonora::global(cx).settings.read(cx), cx, window);
         #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
@@ -868,10 +899,13 @@ impl PlayerBar {
         base.when_some(radius.filter(|_| !island), |this, radius| {
             this.rounded_b(radius)
         })
+        // The portrait mini player frosts on the same terms as the landscape bar:
+        // the translucency setting and Blur UI together, or the raised popover
+        // ground a step lighter than the page when either is off.
         .when_else(
             transparent,
             |this| this.bar_surface(cx).text_color(theme.popover_foreground),
-            |this| match island {
+            |this| match island || portrait {
                 true => this.bg(theme.popover).text_color(theme.popover_foreground),
                 false => this.bg(theme.sidebar),
             },
@@ -881,7 +915,7 @@ impl PlayerBar {
         // rather than a border, since gpui paints a border over children and it would cut through
         // the volume bubble that rises past the top of a compact bar. It takes no room, so the
         // bar's content sits where it does on an opaque bar.
-        .when(transparent && !island, |this| {
+        .when(transparent && !island && !portrait, |this| {
             this.child(
                 div()
                     .absolute()
@@ -1095,6 +1129,7 @@ impl Render for PlayerBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let layout = self.settings.read(cx).player_bar_layout();
+        let portrait = super::portrait(window);
         let stacked = Self::stacked(window, layout);
         let floating = Self::floating(window, cx);
         // A pill that is gone leaves no pointer resting on it.
@@ -1135,9 +1170,11 @@ impl Render for PlayerBar {
             }
         };
         // The compact row is too low for the seek bar's bubble to stand its usual height over it.
-        let low = layout == PlayerBarLayout::Compact && !stacked;
-        self.timeline
-            .update(cx, |timeline, cx| timeline.spread(opened, low, cx));
+        let low = layout == PlayerBarLayout::Compact && !stacked && !portrait;
+        self.timeline.update(cx, |timeline, cx| {
+            timeline.spread(opened, low, cx);
+            timeline.line_only(portrait, cx);
+        });
         let seek = self.timeline.clone();
 
         let base = Self::surface(
@@ -1171,6 +1208,16 @@ impl Render for PlayerBar {
                 let base = base.flex().w_full().h(pill).flex_none().pl(lead).pr(pad);
                 (base, span - clear * 2. - pad - lead)
             }
+            // The portrait mini player is sized by `height`, one row at any width, not
+            // by the strip frame the width rules pick.
+            false if portrait => (
+                base.flex()
+                    .w_full()
+                    .h(Self::height(window, cx))
+                    .flex_none()
+                    .px_3(),
+                Self::strip_row(window),
+            ),
             false => (Self::frame(base, window, cx), Self::strip_row(window)),
         };
 
@@ -1184,6 +1231,31 @@ impl Render for PlayerBar {
         });
 
         let content = match (stacked, layout) {
+            // The portrait phone mini player, one row like a phone app's: cover,
+            // title and heart, then the transport, with a bare progress line along
+            // its foot that nothing grabs. The tools, volume and fullscreen buttons
+            // are not drawn at all, so nothing hidden answers a tap meant for the
+            // bottom tabs; volume, device choice and seeking live in the fullscreen
+            // player, which a tap on the cover and title block opens.
+            _ if portrait => base
+                .relative()
+                .items_center()
+                .gap_2()
+                .child(self.now_playing(Self::shows_track(window), window, cx))
+                .child(
+                    div().flex().items_center().child(
+                        Transport::new(&self.playback)
+                            .compact(Self::compact_transport(window)),
+                    ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .child(seek),
+                ),
             (false, PlayerBarLayout::Centered) => base
                 .items_center()
                 // The island's pill is only as tall as the slim line lets it be, with no room
@@ -1223,6 +1295,7 @@ impl Render for PlayerBar {
                                 shown.as_ref(),
                                 &self.playback,
                                 true,
+                                DetailsMode::Bar,
                                 Self::menu_at,
                                 cx,
                             )
@@ -1284,6 +1357,7 @@ impl Render for PlayerBar {
                                         shown.as_ref(),
                                         &self.playback,
                                         false,
+                                        DetailsMode::Bar,
                                         Self::menu_at,
                                         cx,
                                     )

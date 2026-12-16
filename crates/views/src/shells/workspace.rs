@@ -6,8 +6,9 @@ use gpui::{
     AnyView, App, Context, Corners, Div, Entity, FocusHandle, Pixels, Render, SpringConfig,
     StyleRefinement, px,
 };
-use gpui::{Window, deferred, div};
+use gpui::{Window, deferred, div, linear_color_stop, linear_gradient};
 use input::WORKSPACE_CONTEXT;
+use router::{Destination, trail};
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, Listing, PageDown, PageUp, Remove,
@@ -16,7 +17,7 @@ use ui::{
 };
 
 use crate::chrome::{
-    AppNotice, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue,
+    AppNotice, BottomTabs, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue, portrait,
     TitleBarOptions, foot_fade, sheet_frame,
 };
 use crate::shells::Shell;
@@ -31,6 +32,16 @@ const SHIFT_REST: f32 = 0.002;
 /// How tall the band the page fades out through under the island stands, as a multiple of the
 /// island's bar.
 const ISLAND_FADE: f32 = 2.;
+/// What stands under the portrait mini player: the gap under it, the icon
+/// and label tab row and the padding at the window's foot. The library chips add their own
+/// row and gap over the tabs while they show.
+const PORTRAIT_UNDER_MINI: f32 = 59.;
+const PORTRAIT_CHIPS: f32 = 27.;
+/// How far above the portrait stack its fade into the page colour starts, and how
+/// many straight pieces the eased fade is drawn in, since a gradient only runs
+/// straight between two stops.
+const PORTRAIT_FADE_RISE: f32 = 72.;
+const PORTRAIT_FADE_PIECES: usize = 6;
 
 pub(crate) struct Workspace {
     sidebar: Entity<SidebarLeft>,
@@ -38,6 +49,7 @@ pub(crate) struct Workspace {
     settings: Entity<AppSettings>,
     sidebar_right: Entity<SidebarRight>,
     notice: Entity<AppNotice>,
+    bottom_tabs: Entity<BottomTabs>,
     swipe_cue: Entity<SwipeCue>,
     content: AnyView,
     /// A screen's own header, floated over the top of the page and outside its transition.
@@ -112,6 +124,7 @@ impl Workspace {
             settings,
             sidebar_right,
             notice: cx.new(AppNotice::new),
+            bottom_tabs: cx.new(BottomTabs::new),
             swipe_cue: cx.new(SwipeCue::new),
             content,
             header: None,
@@ -274,12 +287,17 @@ impl Shell for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let portrait = portrait(window);
         if !cx.has_active_drag() {
             self.sidebar.update(cx, |sidebar, cx| sidebar.settle(cx));
             self.sidebar_right
                 .update(cx, |sidebar, cx| sidebar.settle(cx));
         }
-        let reserved = self.sidebar_right.read(cx).reserved_width();
+        // Portrait shows no right sidebar, so it reserves nothing beside the page.
+        let reserved = match portrait {
+            true => Pixels::ZERO,
+            false => self.sidebar_right.read(cx).reserved_width(),
+        };
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.adapt(reserved, window, cx));
         // Each sidebar beside the page slides out and back, and the page gives way as it goes.
@@ -303,20 +321,49 @@ impl Render for Workspace {
         };
         let left_breadth = self.sidebar.read(cx).breadth();
         let right_breadth = self.sidebar_right.read(cx).breadth();
+        // Portrait phone: no sidebars beside the page; bottom tabs take over below.
+        let (left, right, left_target, right_target, overlay_width) = match portrait {
+            true => (
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+                Pixels::ZERO,
+            ),
+            false => (left, right, left_target, right_target, overlay_width),
+        };
         // While a sidebar slides the page fills the sheet on every frame and is laid out again
         // at its width, as it is while the window is resized, so it never jumps or runs under a
         // sidebar.
         let place = move |this: Div| this.left(-overlay_width).right_0();
 
         Chrome::publish((left, left_target), (right, right_target), reserved, cx);
-        let covered = self.sidebar_right.read(cx).covers_content(window);
+        let covered = !portrait && self.sidebar_right.read(cx).covers_content(window);
+        let overlay = !portrait && self.sidebar.read(cx).overlays();
         let bar_height = PlayerBar::height(window, cx);
-        let floating = PlayerBar::floating(window, cx);
+        let floating = !portrait && PlayerBar::floating(window, cx);
         // A floating island has no bar to stop the page at, so it runs under it too.
-        let underlap = self.settings.read(cx).player_bar_translucent() || floating;
-        let bottom = match underlap {
-            true => bar_height,
-            false => Pixels::ZERO,
+        // Portrait never underlaps in the landscape sense: the mini player and the
+        // bottom tabs stand over the page's foot as one overlay on a fade, and the
+        // page pads its foot by their whole height (more while the library chips
+        // stand over the tabs) so its last item can still scroll clear of them.
+        let underlap =
+            !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
+        let library_strip = matches!(
+            trail(cx).read(cx).current(),
+            Destination::Library(_) | Destination::History
+        );
+        let bottom = match (portrait, underlap) {
+            (true, _) => {
+                bar_height
+                    + px(PORTRAIT_UNDER_MINI
+                        + match library_strip {
+                            true => PORTRAIT_CHIPS,
+                            false => 0.,
+                        })
+            }
+            (false, true) => bar_height,
+            (false, false) => Pixels::ZERO,
         };
         Chrome::set_bottom(bottom, cx);
         // The sheet meets the window's edge wherever no chrome lies beside it, rounding into a
@@ -478,6 +525,27 @@ impl Render for Workspace {
                 .into_any_element(),
         };
 
+        // The player bar in its wrapper. In portrait the wrapper rounds the mini
+        // player's corners a little clear of the window's edges, and the whole
+        // mini-plus-tabs stack stands over the page's foot on a fade instead of in
+        // the flow under it.
+        let player_bar = div()
+            .relative()
+            .when(portrait, |this| this.rounded_3xl().overflow_hidden().occlude())
+            .map(|bar| match (island, underlap) {
+                (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
+                (None, true) => bar.absolute().left_0().right_0().bottom_0(),
+                (None, false) => bar,
+            })
+            // The bar draws alone as its clocks tick. The workspace reads nothing of its
+            // state but whether the pointer holds the island, which the bar announces.
+            .child(
+                self.player_bar
+                    .clone()
+                    .cached(StyleRefinement::default().w_full().h(bar_height))
+                    .island(),
+            );
+
         // The full height matters only where the root lays the workspace out cached, on its own,
         // and leaves it no flex line to grow in.
         div()
@@ -528,7 +596,7 @@ impl Render for Workspace {
                                 .bg(theme.sidebar),
                         )
                     })
-                    .when(!overlay, |this| this.child(sidebar))
+                    .when(!overlay && !portrait, |this| this.child(sidebar))
                     .child(
                         div()
                             .relative()
@@ -620,26 +688,58 @@ impl Render for Workspace {
                             .child(self.swipe_cue.clone())
                             .child(sheet_frame(corners, edges, cx)),
                     )
-                    .child(sidebar_right)
+                    .when(!portrait, |this| this.child(sidebar_right))
                     .when(overlay, |this| this.child(self.sidebar.clone())),
             )
-            .child(
-                div()
-                    .relative()
-                    .map(|bar| match (island, underlap) {
-                        (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
-                        (None, true) => bar.absolute().left_0().right_0().bottom_0(),
-                        (None, false) => bar,
-                    })
-                    // The bar draws alone as its clocks tick. The workspace reads nothing of its
-                    // state but whether the pointer holds the island, which the bar announces.
-                    .child(
-                        self.player_bar
-                            .clone()
-                            .cached(StyleRefinement::default().w_full().h(bar_height))
-                            .island(),
-                    ),
-            )
+            .map(|this| match portrait {
+                // The mini player and the bottom tabs stand at the very foot of the
+                // page over a fade rising out of the page colour, the way a phone
+                // app's chrome does: no floating cards, the content dissolving
+                // under them. The fade itself answers no pointer, so what shows
+                // through its clear top still scrolls and taps.
+                true => this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(bottom + px(PORTRAIT_FADE_RISE))
+                                .flex()
+                                .flex_col()
+                                .children((0..PORTRAIT_FADE_PIECES).map(|piece| {
+                                    let ramp = |at: usize| {
+                                        let share = at as f32 / PORTRAIT_FADE_PIECES as f32;
+                                        theme.background.opacity(share * share)
+                                    };
+                                    div().flex_1().w_full().bg(linear_gradient(
+                                        180.,
+                                        linear_color_stop(ramp(piece), 0.),
+                                        linear_color_stop(ramp(piece + 1), 1.),
+                                    ))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .px_2()
+                                .pb_2()
+                                .child(player_bar)
+                                .child(self.bottom_tabs.clone()),
+                        ),
+                ),
+                false => this.child(player_bar),
+            })
             // Deferred so the cards sit above the sidebars' resize grips. The root draws the
             // dialogs after the shell, so those still cover them.
             .child(deferred(self.notice.clone()))

@@ -17,16 +17,32 @@ use crate::shared::transport::LikeButton;
 /// Opens the track menu of the view that draws the details at the pointer's window position.
 type OpenMenu<V> = fn(&mut V, Point<Pixels>, &mut Window, &mut Context<V>);
 
+/// Where the details stand, which decides where the heart sits and whether the title and
+/// artists are links. The heart always stands to the title's right, Spotify-style; only the
+/// fullscreen player pushes it to the row's right end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailsMode {
+    /// The landscape player bar: title and artist links live, heart beside the title.
+    Bar,
+    /// The portrait floating mini player: no links at all, since a tap on the block opens
+    /// the fullscreen player instead of jumping to the album. The right-click menu stays.
+    PortraitMini,
+    /// The fullscreen player's narrow bar: links live, heart at the title row's right end.
+    Fullscreen,
+}
+
 /// The playing track's title and artist links with its explicit badge and heart, the way the
 /// player bar draws them beside its cover. A sparkle leads the title when smart shuffle
 /// recommended the song. The fullscreen player draws the same block where the
 /// bar has it, so the two read as one. Its two lines are spaced like a track row's stacked title
 /// and artists. `centered` keeps the title centred without moving the
-/// heart into it, and a right click on the title calls `open_menu`.
+/// heart into it, and a right click on the title calls `open_menu`. `mode` says where the
+/// block stands; see [`DetailsMode`].
 pub(crate) fn track_details<V: 'static>(
     track: Option<&music::Track>,
     playback: &Entity<Playback>,
     centered: bool,
+    mode: DetailsMode,
     open_menu: OpenMenu<V>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
@@ -42,7 +58,10 @@ pub(crate) fn track_details<V: 'static>(
     let title = match track {
         Some(track) => {
             let name = SharedString::from(track.name.clone());
-            let page = title_page(track, cx);
+            let page = match mode {
+                DetailsMode::PortraitMini => None,
+                _ => title_page(track, cx),
+            };
             div()
                 .id("now-playing-track")
                 .when_some(track.pin(), Pinnable::pin)
@@ -75,10 +94,16 @@ pub(crate) fn track_details<V: 'static>(
             .truncate(),
     };
     let actions = div()
+        .id("now-playing-actions")
         .flex()
         .flex_none()
         .items_center()
         .gap_1()
+        // In the mini player the block around this opens the fullscreen player on click;
+        // the heart's own click must not bubble up into that.
+        .when(mode == DetailsMode::PortraitMini, |this| {
+            this.on_click(|_, _, cx| cx.stop_propagation())
+        })
         .when(explicit, |this| {
             this.child(div().flex_none().child(Badge::explicit()))
         })
@@ -115,16 +140,22 @@ pub(crate) fn track_details<V: 'static>(
         }
         // The row is one line of the title tall, so the heart beside it reaches past it rather
         // than pushing the artist line down.
-        false => div()
-            .w_full()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
-            .gap_1()
-            .when(recommended, |this| this.child(Sparkle::new()))
-            .child(title)
-            .child(actions),
+        false => {
+            let row = div()
+                .w_full()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
+                .gap_1()
+                .when(recommended, |this| this.child(Sparkle::new()));
+            // The heart stands to the title's right; in the fullscreen player the title
+            // takes the row's slack so the heart lands on its right end.
+            match mode {
+                DetailsMode::Fullscreen => row.child(title.flex_1()).child(actions),
+                _ => row.child(title).child(actions),
+            }
+        }
     };
     div()
         .flex()
@@ -140,8 +171,21 @@ pub(crate) fn track_details<V: 'static>(
         // A track with no artist, as a radio station is, keeps its title centred beside the cover
         .when_some(
             track.filter(|track| !track.artists.is_empty()),
-            |this, track| {
-                this.child(
+            |this, track| match mode {
+                // No artist links in the mini player: the line is plain text and a tap on
+                // it opens the fullscreen player with the rest of the block.
+                DetailsMode::PortraitMini => this.child(
+                    div()
+                        .id("now-playing-artist")
+                        .role(Role::Label)
+                        .aria_value(SharedString::from(track.artists.clone()))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(artists)
+                        .text_color(muted)
+                        .child(SharedString::from(track.artists.clone())),
+                ),
+                _ => this.child(
                     ui::InlineLinks::artists(
                         "now-playing-artist",
                         &track.artist_refs,
@@ -151,7 +195,7 @@ pub(crate) fn track_details<V: 'static>(
                     .text_size(artists)
                     .when(centered, |this| this.justify_center())
                     .truncate(),
-                )
+                ),
             },
         )
 }

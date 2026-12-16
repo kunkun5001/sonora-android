@@ -59,6 +59,9 @@ pub(crate) struct Timeline {
     /// Whether the row leaves no room over the line for the bubble's usual height, so it rests
     /// on the thumb instead.
     low: bool,
+    /// Whether only a thin progress line draws, with no clocks and nothing to grab:
+    /// the portrait mini player's foot, where seeking lives in the fullscreen player.
+    line_only: bool,
 }
 
 /// Tells that a drag on the seek bar has let go and sought, with where the pointer was.
@@ -104,6 +107,7 @@ impl Timeline {
             drawn: None,
             spread: None,
             low: false,
+            line_only: false,
         }
     }
 
@@ -114,6 +118,15 @@ impl Timeline {
         if self.spread != spread || self.low != low {
             self.spread = spread;
             self.low = low;
+            cx.notify();
+        }
+    }
+
+    /// Draws only the thin progress line, or the seek bar again. It redraws only
+    /// when that changes.
+    pub fn line_only(&mut self, line_only: bool, cx: &mut Context<Self>) {
+        if self.line_only != line_only {
+            self.line_only = line_only;
             cx.notify();
         }
     }
@@ -218,6 +231,30 @@ impl Render for Timeline {
         self.scale = window.scale_factor();
         self.drawn = Some(self.shown(cx));
         let theme = *cx.theme();
+        if self.line_only {
+            // A bare progress line along the mini player's foot: the fill follows
+            // the position the same reports move the seek bar by, and nothing here
+            // answers the pointer.
+            let (elapsed, total) = self.playback.read(cx).shown_time(cx);
+            let at = fraction(elapsed, total).clamp(0., 1.);
+            return div()
+                .id("player-progress")
+                .role(Role::Group)
+                .aria_label(t!("song-position"))
+                .relative()
+                .w_full()
+                .h(theme.metrics.pad / 4.)
+                .bg(theme.muted_foreground.opacity(0.3))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui::relative(at))
+                        .bg(theme.progress_bar),
+                );
+        }
         let muted = theme.muted_foreground;
         let empty = muted.opacity(0.3);
         // The slim line's clocks take the room of what stands over it, so they read a step larger

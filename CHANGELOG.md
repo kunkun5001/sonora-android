@@ -61,6 +61,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Portrait windows get a thinner phone-style bottom bar and player.
+- Portrait fullscreen names what a song is playing from, with a track menu button.
+- Portrait fullscreen puts transport over the seek bar, phone-style.
+- Portrait bottom tabs carry icons over their labels again.
+- Portrait fullscreen transport buttons stand larger, phone-style.
+- Portrait track menu rises as a bottom sheet.
 - Scrolling, lyrics and the fullscreen player use much less CPU.
 - The tag editor and other forms are more compact.
 - Settings previews show the song playing, or the last one you played.
@@ -82,6 +88,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Portrait queue and lyrics panels stand clear of the player's head.
+- The portrait player's visualizer sharpens once its controls hide.
 - A first launch opens the sign-in page again instead of starting YouTube Music as a guest.
 - Apple Music shows every album in your library and favorites, including ones Apple lists with only a name.
 - On Linux, Sonora names its audio stream, so volume mixers list it as Sonora and remember its volume, and Discord screen share can find it.

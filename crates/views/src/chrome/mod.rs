@@ -1,4 +1,5 @@
 mod aside;
+mod bottom_tabs;
 pub(crate) mod comments;
 mod downloads;
 pub(crate) mod jam;
@@ -21,6 +22,7 @@ mod toolbar;
 pub(crate) mod tools;
 pub(crate) mod wallpaper;
 
+pub(crate) use bottom_tabs::BottomTabs;
 pub(crate) use aside::{Aside, PerchMoved, VerseLook, verse, verse_gap, verse_sizes};
 pub(crate) use comments::Comments;
 pub(crate) use jam::{JamCode, JamInvite, JamJoin};
@@ -104,6 +106,13 @@ pub(crate) fn foot_radius(window: &Window, cx: &App) -> Pixels {
     }
     let _ = (window, cx);
     Pixels::ZERO
+}
+
+/// Whether the window is a portrait phone shape: taller than wide. Landscape keeps the
+/// workspace chrome exactly as it is; portrait swaps the sidebars for bottom tabs.
+pub(crate) fn portrait(window: &Window) -> bool {
+    let size = window.viewport_size();
+    size.height > size.width
 }
 
 pub(crate) fn section_label(key: &'static str, cx: &App) -> gpui::Stateful<Div> {

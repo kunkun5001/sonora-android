@@ -18,7 +18,9 @@ use crate::input::{FocusAfterFrame as _, FocusFallback, Input};
 use crate::label::Tails as _;
 use crate::linger::Linger;
 use crate::metrics::snapped;
-use crate::motion::{Glow, PRESS_SCALE, Pressing as _, Rising as _, glow_fill};
+use crate::motion::{
+    Glow, Motion, Motioned as _, PRESS_SCALE, Pressing as _, Rising as _, glow_fill,
+};
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
 use crate::separator::Separator;
@@ -46,6 +48,10 @@ const NEAR: usize = Near::InnerBar as usize + 1;
 /// Paints a menu over a `Dropdown` panel, so a context menu opened from a field or from a row in
 /// the panel is never drawn under it.
 const PRIORITY: usize = 2;
+/// How far a sheet menu travels up as it arrives, and the share of the window
+/// it may stand tall before its rows scroll.
+const SHEET_RISE: Pixels = px(56.);
+const SHEET_TALL: f32 = 0.82;
 
 type Close = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 type Action = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -631,6 +637,9 @@ pub struct Menu {
     trigger: Option<Trigger>,
     pressed: Option<MenuPress>,
     above: bool,
+    /// Whether the panel stands as a sheet along the window's bottom edge,
+    /// full width over a dimmed window, rather than at a point.
+    sheet: bool,
     /// How far from its trigger the panel opens when it stands beside it rather than under it.
     beside: Option<Pixels>,
     shown: Option<Shown>,
@@ -655,6 +664,7 @@ impl Menu {
             trigger: None,
             pressed: None,
             above: false,
+            sheet: false,
             beside: None,
             shown: None,
         }
@@ -731,6 +741,15 @@ impl Menu {
     /// trigger already says which side to open on.
     pub(crate) fn above(mut self) -> Self {
         self.above = true;
+        self
+    }
+
+    /// Stands the panel as a sheet along the window's bottom edge: nearly
+    /// full width, rows a step larger, sliding up over a dimmed window.
+    /// Pair it with a scrollbar, since the sheet caps its height and scrolls
+    /// what does not fit.
+    pub fn sheet(mut self) -> Self {
+        self.sheet = true;
         self
     }
 
@@ -842,6 +861,7 @@ impl RenderOnce for Menu {
             trigger,
             pressed,
             above,
+            sheet,
             beside,
             shown,
         } = self;
@@ -1014,7 +1034,7 @@ impl RenderOnce for Menu {
                 // a trailing mark crowd the label.
                 .gap_3()
                 .px_3()
-                .when_else(detailed, |this| this.py_2(), |this| this.py_1())
+                .when_else(detailed || sheet, |this| this.py_2(), |this| this.py_1())
                 .rounded(tucked)
                 .role(gpui::accesskit::Role::MenuItem)
                 .aria_label(label.clone())
@@ -1053,7 +1073,10 @@ impl RenderOnce for Menu {
                             this.child(
                                 svg()
                                     .path(icons::path(icon))
-                                    .size(px(14.))
+                                    .size(match sheet {
+                                        true => px(18.),
+                                        false => px(14.),
+                                    })
                                     .flex_none()
                                     .text_color(if disabled {
                                         theme.muted_foreground
@@ -1273,9 +1296,16 @@ impl RenderOnce for Menu {
         let shielded = should_defer && !nested;
         let chrome = snapped(theme.metrics.title_bar, window);
         let mut overrides = overrides;
-        let width = overrides.size.width.take();
+        let width =
+            overrides.size.width.take().or_else(|| {
+                sheet.then(|| (window.viewport_size().width - WINDOW_MARGIN * 2.).into())
+            });
         let floor = overrides.min_size.width.take();
-        let ceiling = overrides.max_size.height.take();
+        let ceiling = overrides
+            .max_size
+            .height
+            .take()
+            .or_else(|| sheet.then(|| (window.viewport_size().height * SHEET_TALL).into()));
         // A panel that scrolls never runs past the window. Under a trigger it may grow as far
         // as the roomier side allows, since the anchor moves it above when it fits there better.
         let room = trigger
@@ -1345,9 +1375,12 @@ impl RenderOnce for Menu {
             // the menu sets its own type size and leading, since one opened from a large search
             // field or a page header would otherwise take that text and draw bigger or shorter
             // rows than everywhere else
-            .text_size(theme.text(crate::Text::Body))
+            .text_size(theme.text(match sheet {
+                true => crate::Text::Heading,
+                false => crate::Text::Body,
+            }))
             .line_height(phi())
-            .p_1()
+            .when_else(sheet, |this| this.p_2(), |this| this.p_1())
             .rounded(theme.radius)
             .border_1()
             .gap_1()
@@ -1374,7 +1407,10 @@ impl RenderOnce for Menu {
             arm(dismiss, cx);
         }
 
-        let rising = panel_looks.rising("menu-rise");
+        let rising = match sheet {
+            true => panel_looks.into_any_element(),
+            false => panel_looks.rising("menu-rise").into_any_element(),
+        };
         // The renderer drops a backdrop while a paint filter is open and the entrance is one,
         // so the panel cannot carry its own frost on the way in: it would arrive only once the
         // rise was over, which reads as a blink. The frost is a sibling underneath instead,
@@ -1397,8 +1433,24 @@ impl RenderOnce for Menu {
                 .child(rising),
         )
         .turn(turn);
-        let surface = match should_defer {
-            true => {
+        let surface = match (should_defer, sheet) {
+            (true, true) => {
+                let viewport = window.viewport_size();
+                let sheeted = div()
+                    .relative()
+                    .motion("menu-sheet-rise", Motion::Base, |element, delta| {
+                        element
+                            .top(SHEET_RISE * (1. - delta))
+                            .opacity(delta.clamp(0., 1.))
+                    })
+                    .child(frosted);
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .position(point(WINDOW_MARGIN, viewport.height - WINDOW_MARGIN))
+                    .child(sheeted)
+                    .into_any_element()
+            }
+            (true, false) => {
                 let anchored = anchored().anchor(corner);
                 match perch {
                     Some((position, Some(offset))) => anchored.position(position).offset(offset),
@@ -1412,9 +1464,10 @@ impl RenderOnce for Menu {
                 .child(frosted)
                 .into_any_element()
             }
-            false => frosted.into_any_element(),
+            (false, _) => frosted.into_any_element(),
         };
 
+        let sheet_dismiss = dismiss.clone();
         let mut menu = base
             .absolute()
             .flex()
@@ -1443,6 +1496,29 @@ impl RenderOnce for Menu {
                             .w(viewport.width)
                             .h(viewport.height - chrome),
                     ),
+                )
+            })
+            .when(sheet, move |this| {
+                let viewport = window.viewport_size();
+                this.child(
+                    anchored()
+                        .position(point(Pixels::ZERO, Pixels::ZERO))
+                        .child(
+                            Linger::new(
+                                "menu-sheet-scrim",
+                                Shield::new("menu-sheet-shield")
+                                    .w(viewport.width)
+                                    .h(viewport.height)
+                                    .bg(theme.overlay)
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(dismiss) = sheet_dismiss.as_ref() {
+                                            dismiss(&(), window, cx);
+                                        }
+                                    }),
+                            )
+                            .fading(),
+                        ),
                 )
             })
             .child(surface);
