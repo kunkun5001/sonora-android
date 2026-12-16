@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   GPUI_REPO: https://github.com/sonorahq/gpui.git
   GPUI_REF: 469cee3ae1d5b6156f77a36ec01c3a60b94b6997
