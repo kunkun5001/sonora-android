@@ -24,7 +24,7 @@ use ui::{
     Text, drop_gap, drop_marker, prefetch, snapped,
 };
 
-use crate::chrome::{Chrome, PlayerBar, portrait, section_label};
+use crate::chrome::{Chrome, PlayerBar, section_label};
 use crate::shared::artist_links::ArtistLinks as _;
 use crate::shared::effects;
 use crate::shared::menus::ItemMenu;
@@ -180,9 +180,7 @@ impl QueuePanel {
     }
 
     /// The controls that change this app's own queue, at the end of the panel's title row.
-    /// While another device has playback they stand disabled where portrait shows them,
-    /// since that queue is read-only here.
-    fn controls(&self, sections: &Sections, remote: bool, cx: &mut Context<Self>) -> Div {
+    fn controls(&self, sections: &Sections, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
 
         div()
@@ -210,7 +208,7 @@ impl QueuePanel {
                                 true => theme.primary,
                                 false => theme.muted_foreground,
                             })
-                            .disabled(remote || !self.playback.read(cx).suggestions_allowed())
+                            .disabled(!self.playback.read(cx).suggestions_allowed())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.playback
                                     .update(cx, |playback, cx| playback.toggle_radio(cx));
@@ -224,7 +222,7 @@ impl QueuePanel {
                     .small()
                     .label(t!("queue-reset"))
                     .tint(theme.muted_foreground)
-                    .disabled(remote || !self.queue.read(cx).reordered())
+                    .disabled(!self.queue.read(cx).reordered())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue.update(cx, |queue, cx| queue.reset(cx));
                     })),
@@ -235,7 +233,7 @@ impl QueuePanel {
                     .small()
                     .label(t!("queue-clear"))
                     .tint(theme.muted_foreground)
-                    .disabled(remote || sections.upcoming == 0)
+                    .disabled(sections.upcoming == 0)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue.update(cx, |queue, cx| queue.clear_upcoming(cx));
                     })),
@@ -746,10 +744,7 @@ impl Render for QueuePanel {
             self.pin(&sections, window, cx);
         }
 
-        // Portrait keeps the controls in sight under the player's head even
-        // while another device has playback, disabled there rather than gone.
-        let controls =
-            (!remote || portrait(window)).then(|| self.controls(&sections, remote, cx));
+        let controls = (!remote).then(|| self.controls(&sections, cx));
         div()
             .flex()
             .flex_col()
