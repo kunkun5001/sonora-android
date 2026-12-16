@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, Entity, EntityId, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig, SpringState,
-    Stateful, StyleRefinement, Task, TextRun, TextShadow,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, DispatchPhase, Entity,
+    EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent, SharedString, SpringConfig,
+    SpringState, Stateful, StyleRefinement, Task, TextRun, TextShadow, TouchDragEvent, TouchPhase,
 };
 use gpui::{Div, Window, anchored, canvas, div, phi, px, rems};
 use i18n::t;
@@ -128,6 +128,19 @@ const WAKE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// resting hand gives a trackpad or a sensitive mouse leaves them asleep.
 const WAKE_TRAVEL: f64 = 3.;
 const SPRING_REST: f32 = 0.001;
+/// How far the portrait artwork tab has to be pulled down to fold into the mini player,
+/// and how fast, in pixels per millisecond, a shorter pull has to be: the toast swipe's
+/// own terms for letting go.
+const PULL_FLING: Pixels = px(45.);
+const PULL_FLICK: f32 = 0.11;
+/// The pull over which the player fades to `PULL_FAINT` as it is dragged down.
+const PULL_FADE: Pixels = px(240.);
+const PULL_FAINT: f32 = 0.55;
+/// How close to its place a pulled player springing back has to come to count as landed.
+const PULL_REST: f32 = 0.1;
+/// How long after a pull ends its release click is kept from counting towards a
+/// double click, a little past the second pull a listener might make at once.
+const PULL_CLICK_GUARD: Duration = Duration::from_millis(400);
 const SPRING_STALL: Duration = Duration::from_millis(64);
 
 pub struct FullscreenView {
@@ -202,9 +215,33 @@ pub struct FullscreenView {
     /// The volume slider beside the mute button below `Room::Wide`, where the controls lie the
     /// way the player bar's do, and where the pointer hovers it.
     volume_bar: ScrubberState,
+    /// A pull down on the portrait artwork tab under way, folding the player into the
+    /// mini player when it is let go far or fast enough.
+    pull: Option<Pull>,
+    /// A pull let go short of folding, springing the player back to its place.
+    pull_back: Option<Sprung>,
+    /// Where a pull that folded the player left it, held while it fades out so it does
+    /// not jump back to its place first.
+    pull_held: Option<Pixels>,
+    /// Where the cover's row last drew, which a touch pull has to start inside.
+    pull_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// When a pull last ended having travelled, so the click its release makes is not
+    /// read as half of a double click on the player.
+    pull_released: Option<Instant>,
     /// The Sessions picker below `Room::Wide`, where the player bar has its own.
     sessions: Entity<SessionsButton>,
     over_volume: Option<f32>,
+}
+
+/// A pull down on the portrait artwork tab, measured from where the press went down.
+/// A touch pull and a mouse pull are told apart, since each hears only its own moves
+/// and release.
+struct Pull {
+    origin: Point<Pixels>,
+    began: Instant,
+    /// How far down the player stands from its place, never above it.
+    offset: Pixels,
+    touch: bool,
 }
 
 impl VolumeHost for FullscreenView {
@@ -344,6 +381,11 @@ impl FullscreenView {
             landing: false,
             dock_natural: Rc::new(Cell::new(Pixels::ZERO)),
             volume_bar: ScrubberState::new("fullscreen-volume"),
+            pull: None,
+            pull_back: None,
+            pull_held: None,
+            pull_bounds: Rc::new(Cell::new(Bounds::default())),
+            pull_released: None,
             sessions: cx.new(SessionsButton::new),
             over_volume: None,
         }
@@ -363,6 +405,9 @@ impl FullscreenView {
         self.on_show = shown;
         match shown {
             true => {
+                self.pull = None;
+                self.pull_back = None;
+                self.pull_held = None;
                 self.flip(true);
                 self.hidden = SpringState {
                     position: 0.,
@@ -680,6 +725,7 @@ impl FullscreenView {
         raster_side: Pixels,
         presented_side: Pixels,
         narrow: bool,
+        pullable: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // The cover leaves the player bar with that cover's tight corners, which round out to
@@ -751,11 +797,16 @@ impl FullscreenView {
                 .absolute()
                 .size_full()
             })
-            .when_some(album, |this, album| {
-                this.role(Role::Link)
+            // On the portrait artwork tab the cover is the pull's handle, so it opens
+            // nothing there, as the portrait mini player's cover opens nothing either.
+            .map(|this| match (album, pullable) {
+                (Some(album), false) => this
+                    .role(Role::Link)
                     .aria_label(named)
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| open_album(album.as_str(), cx))
+                    .on_click(move |_, _, cx| open_album(album.as_str(), cx)),
+                (Some(_), true) => this.role(Role::Image).aria_label(named),
+                (None, _) => this,
             })
             .child(
                 div()
@@ -815,6 +866,196 @@ impl FullscreenView {
             .reach((raster_side - layout_side) / 2. + pad)
             .presents(presented_side, raster_side)
             .above()
+    }
+
+    /// Whether a pull down folds the player: the portrait artwork tab alone, with no
+    /// panel over the cover and no menu over the player. The lyrics and queue tabs keep
+    /// their own scrolling and rows, and landscape keeps the leave button.
+    fn pullable(&self, window: &Window, cx: &App) -> bool {
+        // Asleep, a press only wakes the controls, as it does everywhere else here.
+        portrait(window)
+            && self.panel.is_none()
+            && self.awake
+            && self.context_menu.is_none()
+            && !self.volume.held
+            && !self.sessions.read(cx).open()
+            && !CardMenu::open(cx)
+    }
+
+    /// Starts a pull at `position`, on the cover or the empty room around it. The title
+    /// and artist line keeps its own links and heart, so a press there pulls nothing,
+    /// and the bar, pill and head stand outside the cover's row and never reach here.
+    /// Answers whether the pull took the press.
+    fn pull_start(
+        &mut self,
+        position: Point<Pixels>,
+        touch: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.pullable(window, cx) || self.meta_bounds.get().contains(&position) {
+            return false;
+        }
+        let row = self.pull_bounds.get();
+        if row.size.height > Pixels::ZERO && !row.contains(&position) {
+            return false;
+        }
+        // A touch is heard across the whole window, over the head and pill floating on
+        // the row as well, so it only takes the pull from the cover and the room around
+        // it. A mouse press reaches the row only where nothing stands over it.
+        if touch {
+            // The head floats over the row's top strip, and its overflow button and
+            // playing-from name keep their taps.
+            let head = cx.theme().metrics.title_bar + cx.theme().metrics.pad;
+            if position.y < row.top() + head {
+                return false;
+            }
+            let cover = self.cover_bounds.get();
+            let reach = cover.size.width / 2.;
+            if cover.size.width <= Pixels::ZERO
+                || position.x < cover.left() - reach
+                || position.x > cover.right() + reach
+                || position.y < cover.top() - reach
+                || position.y > cover.bottom() + reach
+            {
+                return false;
+            }
+        }
+        self.pull_back = None;
+        self.pull_held = None;
+        self.pull = Some(Pull {
+            origin: position,
+            began: Instant::now(),
+            offset: Pixels::ZERO,
+            touch,
+        });
+        true
+    }
+
+    /// Follows a pull: the player stands as far below its place as the press has come
+    /// down, and no higher than its place on the way back up.
+    fn pull_move(&mut self, position: Point<Pixels>, touch: bool, cx: &mut Context<Self>) {
+        let Some(pull) = self.pull.as_mut().filter(|pull| pull.touch == touch) else {
+            return;
+        };
+        let offset = (position.y - pull.origin.y).max(Pixels::ZERO);
+        if offset != pull.offset {
+            pull.offset = offset;
+            cx.notify();
+        }
+    }
+
+    /// Ends a pull: far or fast enough down folds the player into the mini player the
+    /// leave button's way, and anything shorter springs it back to its place. Answers
+    /// whether a pull was under way.
+    fn pull_end(&mut self, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(pull) = self.pull.take_if(|pull| pull.touch == touch) else {
+            return false;
+        };
+        let travel = pull.offset / px(1.);
+        if pull.offset > px(4.) {
+            self.pull_released = Some(Instant::now());
+        }
+        let millis = pull.began.elapsed().as_secs_f32() * 1000.;
+        let flung =
+            pull.offset >= PULL_FLING || (travel > 0. && travel / millis.max(1.) > PULL_FLICK);
+        match flung {
+            true => {
+                self.pull_held = Some(pull.offset);
+                window.dispatch_action(Box::new(ToggleFullscreen), cx);
+            }
+            false if travel > 0. => {
+                self.pull_back = Some(Sprung::at(travel));
+                cx.notify();
+            }
+            false => {}
+        }
+        true
+    }
+
+    /// How far below its place the player stands for a pull, following the press while
+    /// one is under way and springing back once it is let go short. A panel opening or
+    /// the window turning landscape drops the pull where it stands.
+    fn pull_offset(&mut self, window: &mut Window, cx: &App) -> Pixels {
+        if !portrait(window) || self.panel.is_some() {
+            self.pull = None;
+            self.pull_back = None;
+            self.pull_held = None;
+            return Pixels::ZERO;
+        }
+        if let Some(pull) = &self.pull {
+            return pull.offset;
+        }
+        if let Some(held) = self.pull_held {
+            // Still on show and settled means the fold never happened; let go of it.
+            if self.on_show && ShellSwap::global(cx).phase == Phase::Settled {
+                self.pull_held = None;
+                return Pixels::ZERO;
+            }
+            return held;
+        }
+        let Some(back) = self.pull_back.as_mut() else {
+            return Pixels::ZERO;
+        };
+        let at = back.follow(0., Springs::RESPONSIVE, PULL_REST, window, cx);
+        if at <= 0. {
+            self.pull_back = None;
+        }
+        px(at.max(0.))
+    }
+
+    /// Listens across the whole window while a pull is under way, so it keeps following
+    /// the press off the cover and ends wherever it is let go. Touch does not become a
+    /// mouse drag, so a finger or a Quest pinch is claimed here as the seek bar claims
+    /// its own, and fed through the same pull the mouse makes.
+    fn pull_tracker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved
+                            .update(cx, |this, cx| this.pull_move(event.position, false, cx))
+                            .ok();
+                    }
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        released
+                            .update(cx, |this, cx| this.pull_end(false, window, cx))
+                            .ok();
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let claimed = view
+                        .update(cx, |this, cx| match event.phase {
+                            TouchPhase::Started => {
+                                this.pull_start(event.start_position, true, window, cx)
+                            }
+                            TouchPhase::Moved => {
+                                let held = this.pull.as_ref().is_some_and(|pull| pull.touch);
+                                this.pull_move(event.position, true, cx);
+                                held
+                            }
+                            TouchPhase::Ended | TouchPhase::Cancelled => {
+                                this.pull_end(true, window, cx)
+                            }
+                        })
+                        .unwrap_or(false);
+                    if claimed {
+                        window.prevent_default();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     fn open_context_menu(
@@ -1861,6 +2102,8 @@ impl Render for FullscreenView {
         // bar and transport in the bar along the foot. A panel over it keeps the
         // narrow layout, and the pill floats where it always has either way.
         let portrait_cover = portrait(window) && narrow && self.panel.is_none();
+        let pullable = portrait(window) && self.panel.is_none();
+        let pull_offset = self.pull_offset(window, cx);
         let split = !narrow && self.panel.is_some();
         self.watch(window, cx);
         // The zone along the bottom is gone from `Room::Wide` up and never says the pointer left.
@@ -2171,11 +2414,23 @@ impl Render for FullscreenView {
                 |this| this.px_5(),
             )
             .pb(foot)
-            .on_click(|event: &ClickEvent, window, cx| {
-                if event.click_count() == 2 {
+            // Pulled down, the whole player stands below its place and fades as it goes,
+            // so letting go past the mark reads as folding it away.
+            .when(pull_offset > Pixels::ZERO, |this| {
+                let faded = (pull_offset / PULL_FADE).clamp(0., 1.);
+                this.top(pull_offset)
+                    .opacity(1. - (1. - PULL_FAINT) * faded)
+            })
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                // The release of a pull clicks here too; two pulls in a row are not a
+                // double click asking for the window's fullscreen.
+                let pulled = this
+                    .pull_released
+                    .is_some_and(|at| at.elapsed() < PULL_CLICK_GUARD);
+                if event.click_count() == 2 && !pulled {
                     window.dispatch_action(Box::new(ToggleWindowFullscreen), cx);
                 }
-            })
+            }))
             .on_mouse_move(cx.listener(Self::hover))
             .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| {
                 this.left = true;
@@ -2263,7 +2518,14 @@ impl Render for FullscreenView {
                         // A split column carries the pill in its dock, and its cover
                         // holds still while the panel beside it enters.
                         .when(!split, |this| this.entering(switching))
-                        .child(self.artwork(side, raster_side, presented_side, narrow, cx))
+                        .child(self.artwork(
+                            side,
+                            raster_side,
+                            presented_side,
+                            narrow,
+                            pullable,
+                            cx,
+                        ))
                         // The title and artist travel with the cover when a panel
                         // comes or goes. Below `Room::Wide` the bar along the bottom carries
                         // them, and an empty line under the cover only marks where the
@@ -2353,6 +2615,7 @@ impl Render for FullscreenView {
                         )
                         .into_any_element()
                 });
+                let pull_bounds = self.pull_bounds.clone();
                 let row = div()
                     .relative()
                     .flex()
@@ -2362,6 +2625,22 @@ impl Render for FullscreenView {
                     .items_center()
                     .justify_between()
                     .gap_8()
+                    .when(pullable, |this| {
+                        this.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.pull_start(event.position, false, window, cx);
+                            }),
+                        )
+                    })
+                    .child(
+                        canvas(
+                            move |bounds, window, _| keep(&pull_bounds, bounds, me, window),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
                     // The artwork tab centres its column below the portrait
                     // head, matching the room a panel keeps under it.
                     .when(portrait_cover, |this| {
@@ -2433,6 +2712,7 @@ impl Render for FullscreenView {
                 this.child(self.dormant(cx))
             })
             .children(self.menu(cx))
+            .child(self.pull_tracker(cx))
             .child({
                 let zoom = self.cover_zoom.clone();
                 canvas(

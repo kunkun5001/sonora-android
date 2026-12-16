@@ -202,13 +202,14 @@ pub(crate) fn track_status(track: &Track, playback: &Entity<Playback>, cx: &App)
     (current, current && playback.control() == Some(true))
 }
 
-/// The artists of a track as the small muted links under its name.
+/// The artists of a track as the small muted links under its name, plain text in portrait
+/// so a tap on the card cannot land on an artist instead.
 pub(crate) fn track_artists(
     id: impl Into<SharedString>,
     track: &Track,
     theme: &Theme,
 ) -> InlineLinks {
-    InlineLinks::artists(
+    InlineLinks::listed_artists(
         id,
         &track.artist_refs,
         track.artists.clone(),
@@ -438,7 +439,7 @@ pub(crate) fn released(
         .cloned()
         .collect();
     let named = !credited.is_empty() || !fallback.is_empty();
-    let artists = InlineLinks::artists(id, &credited, fallback, muted)
+    let artists = InlineLinks::listed_artists(id, &credited, fallback, muted)
         .text_size(small)
         .truncate();
 

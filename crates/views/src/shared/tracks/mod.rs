@@ -19,7 +19,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::prelude::StatefulInteractiveElement as _;
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, div,
+    IntoElement as _, ParentElement as _, SharedString, Styled as _, WeakEntity, Window, div,
 };
 use music::{Album, Arrival, ArtistRef, Track, TrackId};
 use router::Destination;
@@ -1206,15 +1206,24 @@ impl TableSource for TrackSource {
         metrics.stacks || self.album.is_some()
     }
 
-    fn context_menu(&self, rows: &[usize], visible: &[TrackField], cx: &App) -> Option<Menu> {
+    fn context_menu(
+        &self,
+        rows: &[usize],
+        visible: &[TrackField],
+        window: &Window,
+        cx: &App,
+    ) -> Option<Menu> {
         let tracks: Vec<Track> = rows.iter().filter_map(|&row| self.at(row, cx)).collect();
         if tracks.is_empty() {
             return None;
         }
+        // In portrait a row's artist names are plain text, so the menu keeps its way to
+        // the artist even where the artist column shows.
+        let portrait = crate::chrome::portrait(window);
         let columns = match Sonora::global(cx).settings.read(cx).adaptive_menu() {
             true => TrackColumns {
                 album: visible.contains(&TrackField::Album),
-                artists: visible.contains(&TrackField::Artists),
+                artists: visible.contains(&TrackField::Artists) && !portrait,
             },
             false => TrackColumns::default(),
         };

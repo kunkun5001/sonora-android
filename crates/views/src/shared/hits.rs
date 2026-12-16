@@ -271,7 +271,7 @@ fn subtitle(hit: &Hit, place: usize, compact: bool, theme: &Theme) -> AnyElement
         }
     };
 
-    let links = InlineLinks::artists(id, artists, fallback, muted).truncate();
+    let links = InlineLinks::listed_artists(id, artists, fallback, muted).truncate();
     if !compact {
         return links.into_any_element();
     }

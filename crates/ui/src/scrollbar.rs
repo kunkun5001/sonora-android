@@ -291,8 +291,14 @@ impl Scrollbar {
     }
 
     pub fn watching(mut self, view: EntityId) -> Self {
-        self.glide.watch(view);
+        self.watch(view);
         self
+    }
+
+    /// Points the bar's redraws at `view`, for a bar kept across showings by owners
+    /// that change, as a sheet menu's is.
+    pub fn watch(&mut self, view: EntityId) {
+        self.glide.watch(view);
     }
 
     pub fn track_inset(mut self, inset: Pixels) -> Self {

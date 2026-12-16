@@ -256,6 +256,22 @@ impl SubmenuState {
         self.is_open() && self.covers(position)
     }
 
+    /// Opens the submenu as the sheet's own page, where a tap rather than the pointer
+    /// resting on its row is what brings it in.
+    fn open_sheet(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.near.set([false; NEAR]);
+        self.open.set(true);
+    }
+
+    /// Closes a submenu the sheet is showing as its page, back to the menu that held it.
+    fn close_sheet(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.near.set([false; NEAR]);
+        self.flip.set(None);
+        self.open.set(false);
+    }
+
     pub fn reset(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.open.set(false);
@@ -747,7 +763,9 @@ impl Menu {
     /// Stands the panel as a sheet along the window's bottom edge: nearly
     /// full width, rows a step larger, sliding up over a dimmed window.
     /// Pair it with a scrollbar, since the sheet caps its height and scrolls
-    /// what does not fit.
+    /// what does not fit. A submenu tapped in the sheet takes the sheet over
+    /// as its own page, with a back row to the menu that held it, rather than
+    /// opening a second panel over the first.
     pub fn sheet(mut self) -> Self {
         self.sheet = true;
         self
@@ -827,6 +845,32 @@ impl Menu {
         self.deferred = false;
         self
     }
+
+    /// The id the menu was made with, for state a caller keeps beside it.
+    pub(crate) fn element_id(&mut self) -> Option<ElementId> {
+        self.base.interactivity().element_id.clone()
+    }
+
+    /// Takes `scrollbar` when the menu has none of its own, so a sheet taller than its
+    /// room scrolls whoever built the menu.
+    pub(crate) fn scrollbar_if_none(mut self, scrollbar: Entity<Scrollbar>) -> Self {
+        if self.scrollbar.is_none() {
+            self.scrollbar = Some(scrollbar);
+        }
+        self
+    }
+
+    /// The scrollbar the menu draws with, for a caller putting it back at the top when
+    /// the menu closes.
+    pub(crate) fn scrollbar_entity(&self) -> Option<Entity<Scrollbar>> {
+        self.scrollbar.clone()
+    }
+
+    /// The states of every submenu in the menu, nested ones included, for a caller that
+    /// closes the whole menu and leaves none of them open for the next showing.
+    pub(crate) fn submenu_states(&self) -> Vec<SubmenuState> {
+        submenu_states(&self.items)
+    }
 }
 
 impl Styled for Menu {
@@ -847,7 +891,7 @@ impl RenderOnce for Menu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             mut base,
-            items,
+            mut items,
             name,
             dismiss,
             action,
@@ -919,6 +963,89 @@ impl RenderOnce for Menu {
         }
 
         let theme = *cx.theme();
+
+        // A sheet shows one page at a time: an open submenu stands in the sheet's place
+        // with a back row on top, instead of a second panel over the first. The page
+        // keeps the sheet's dismissal, action and scrollbar, and a submenu of its own
+        // takes over the same way, so back walks out one page at a time.
+        if sheet
+            && let Some(place) = items.iter().position(|item| {
+                !item.disabled
+                    && item
+                        .submenu
+                        .as_ref()
+                        .is_some_and(|submenu| submenu.state.is_open())
+            })
+        {
+            let item = items.remove(place);
+            let label = item.label.clone();
+            let submenu = item.submenu.expect("the page found holds a submenu");
+            let back_state = submenu.state.clone();
+            let back_scroll = scrollbar.clone();
+            // The back row is content rather than an item, so a search field over the
+            // page never lands its cursor on it and Enter keeps picking rows below.
+            let back = MenuItem::new("sheet-back", "").content(
+                div()
+                    .id("sheet-back-row")
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(i18n::lookup("nav-back", None))
+                    .flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_1()
+                    .rounded(crate::metrics::tucked(theme.radius, window))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.secondary_hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        back_state.close_sheet();
+                        if let Some(bar) = back_scroll.as_ref() {
+                            bar.read(cx).scroll().set_offset(Point::default());
+                        }
+                        cx.refresh_windows();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                svg()
+                                    .path(icons::path("icons/chevron-left.svg"))
+                                    .size(px(18.))
+                                    .flex_none()
+                                    .text_color(theme.popover_foreground),
+                            )
+                            .child(i18n::lookup("nav-back", None)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(label.clone()),
+                    ),
+            );
+            let mut page = *submenu.menu;
+            page.sheet = true;
+            page.action = action.clone();
+            page.dismiss = dismiss.clone();
+            page.priority = priority;
+            page.pressed = None;
+            page.hover_guard = None;
+            page.outer = Vec::new();
+            if page.scrollbar.is_none() {
+                page.scrollbar = scrollbar.clone();
+            }
+            if page.name.is_none() {
+                page.name = Some(label);
+            }
+            return page.lead([back]).into_any_element();
+        }
+
         let overrides = std::mem::take(base.style());
         let panel = Trigger::default();
         let nested = hover_guard.is_some();
@@ -957,6 +1084,7 @@ impl RenderOnce for Menu {
             .collect();
         let (row_window, row_cx) = (&mut *window, &mut *cx);
         let row_press = pressed.clone();
+        let row_scroll = scrollbar.clone();
         let rows = items.into_iter().enumerate().map(move |(place, item)| {
             let MenuItem {
                 id,
@@ -997,6 +1125,12 @@ impl RenderOnce for Menu {
             }
             let action = action.clone();
             let press_action = action.clone().filter(|_| !stays);
+            // In a sheet the row opens its submenu as the sheet's page, so a press of its
+            // own, and the closing action behind it, never run from here.
+            let press = match sheet && submenu.is_some() {
+                true => None,
+                false => press,
+            };
             let press = press.map(|press| match stays {
                 true => press,
                 false => releasing(press, &row_searches),
@@ -1006,7 +1140,7 @@ impl RenderOnce for Menu {
             let has_artwork = artwork.is_some();
             let leading = leading.filter(|_| !has_artwork && icon.is_none());
             let detailed = detail.is_some();
-            let pressable = press.is_some() && !disabled;
+            let pressable = (press.is_some() || (sheet && submenu.is_some())) && !disabled;
             let pressed = row_press.clone().filter(|_| !disabled);
             let row_id = id.clone();
             // The row keeps its hover fill for a short fade after the pointer leaves. It feeds the
@@ -1120,7 +1254,9 @@ impl RenderOnce for Menu {
                         glow.hover(*hovered);
                         cx.notify();
                     });
-                    if let Some(state) = submenu_state.as_ref() {
+                    // A sheet's submenu opens on a tap and closes from its back row, so
+                    // the pointer resting on the row neither opens nor closes it.
+                    if !sheet && let Some(state) = submenu_state.as_ref() {
                         state.near(Near::Item, *hovered, window.window_handle(), cx);
                     }
                 })
@@ -1150,6 +1286,21 @@ impl RenderOnce for Menu {
                         })
                     })
                 })
+                .when(sheet && !disabled, |this| {
+                    match submenu.as_ref().map(|submenu| submenu.state.clone()) {
+                        Some(state) => {
+                            let bar = row_scroll.clone();
+                            this.on_click(move |_, _, cx| {
+                                state.open_sheet();
+                                if let Some(bar) = bar.as_ref() {
+                                    bar.read(cx).scroll().set_offset(Point::default());
+                                }
+                                cx.refresh_windows();
+                            })
+                        }
+                        None => this,
+                    }
+                })
                 .when_some(submenu, |this, mut submenu| {
                     if submenu.menu.action.is_none() {
                         submenu.menu.action = action.clone();
@@ -1162,7 +1313,7 @@ impl RenderOnce for Menu {
                     let gap_outer = inner_outer.clone();
                     let gap_state = submenu.state.clone();
                     let reach_state = submenu.state.clone();
-                    match submenu.state.is_open() {
+                    match submenu.state.is_open() && !sheet {
                         false => this,
                         true => this.child({
                             let flip_left = submenu.state.flipped(viewport_width);
@@ -1296,16 +1447,23 @@ impl RenderOnce for Menu {
         let shielded = should_defer && !nested;
         let chrome = snapped(theme.metrics.title_bar, window);
         let mut overrides = overrides;
-        let width =
-            overrides.size.width.take().or_else(|| {
-                sheet.then(|| (window.viewport_size().width - WINDOW_MARGIN * 2.).into())
-            });
-        let floor = overrides.min_size.width.take();
-        let ceiling = overrides
-            .max_size
-            .height
-            .take()
-            .or_else(|| sheet.then(|| (window.viewport_size().height * SHEET_TALL).into()));
+        // A sheet stands at its own width and height whatever panel size the menu was
+        // given, which is what lets a submenu built for a side panel fill the sheet.
+        let given_width = overrides.size.width.take();
+        let given_floor = overrides.min_size.width.take();
+        let given_ceiling = overrides.max_size.height.take();
+        let width = match sheet {
+            true => Some((window.viewport_size().width - WINDOW_MARGIN * 2.).into()),
+            false => given_width,
+        };
+        let floor = match sheet {
+            true => None,
+            false => given_floor,
+        };
+        let ceiling = match sheet {
+            true => Some((window.viewport_size().height * SHEET_TALL).into()),
+            false => given_ceiling,
+        };
         // A panel that scrolls never runs past the window. Under a trigger it may grow as far
         // as the roomier side allows, since the anchor moves it above when it fits there better.
         let room = trigger

@@ -68,6 +68,10 @@ pub struct InlineLinks {
     text_size: Option<Pixels>,
     clip: bool,
     wrap: bool,
+    /// Whether the names stand as plain text while the window is taller than wide, as a
+    /// portrait phone shape is, so a tap meant for whatever holds the line cannot land on
+    /// a link instead.
+    portrait_plain: bool,
     handlers: Handlers,
 }
 
@@ -87,6 +91,7 @@ impl InlineLinks {
             text_size: None,
             clip: false,
             wrap: false,
+            portrait_plain: false,
             handlers: Handlers::default(),
         }
     }
@@ -112,6 +117,14 @@ impl InlineLinks {
     /// element whose own tooltip says more.
     pub fn quiet(mut self, quiet: bool) -> Self {
         self.handlers.quiet = quiet;
+        self
+    }
+
+    /// Leaves the names unlinked while the window is taller than wide, for a line inside a
+    /// list row a tap is meant for: the names read as plain text and the tap reaches the
+    /// row. A right click still opens whatever `on_secondary` set. Landscape links as usual.
+    pub fn unlinked_in_portrait(mut self) -> Self {
+        self.portrait_plain = true;
         self
     }
 
@@ -151,7 +164,7 @@ impl Styled for InlineLinks {
 }
 
 impl RenderOnce for InlineLinks {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             mut base,
             id,
@@ -161,8 +174,21 @@ impl RenderOnce for InlineLinks {
             text_size,
             clip,
             wrap,
+            portrait_plain,
             handlers,
         } = self;
+        let viewport = window.viewport_size();
+        let plain = portrait_plain && viewport.height > viewport.width;
+        // Unlinked, a name keeps only its right click: no navigation, no read-ahead and
+        // no pin to haul, so nothing about it takes the tap the row was meant to get.
+        let handlers = match plain {
+            true => Handlers {
+                secondary: handlers.secondary,
+                quiet: handlers.quiet,
+                ..Handlers::default()
+            },
+            false => handlers,
+        };
         let handlers = Handlers {
             pins: items
                 .iter()
@@ -505,8 +531,9 @@ fn link(
                 true => this.aria_label(label.clone()),
                 false => this.aria_value(label.clone()),
             })
-            .hover(|style| style.underline())
-            .cursor_pointer()
+            .when(linking, |this| {
+                this.hover(|style| style.underline()).cursor_pointer()
+            })
             .when_some(handlers.pins.get(index).cloned().flatten(), Pinnable::pin)
             .when_some(handlers.secondary, |this, handler| {
                 let link = InlineLink::new(label.clone(), Some(value.clone()));

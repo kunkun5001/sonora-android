@@ -1,8 +1,12 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, MouseButton, Pixels, Point, StyleRefinement, Window, anchored, point, px};
+use gpui::{
+    App, ElementId, MouseButton, Pixels, Point, StyleRefinement, Window, anchored, point, px,
+};
 
+use crate::Scrollbar;
 use crate::menu::{self, Menu};
 
 const MARGIN: Pixels = px(8.);
@@ -12,6 +16,9 @@ const NUDGE: Pixels = px(4.);
 
 type Close = Box<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 
+/// A context menu at a point, as a right click or a long press opens one. In a portrait
+/// window, taller than wide as a phone shape is, it stands as a bottom sheet instead,
+/// whichever way it was asked for, so every context menu is reached the same way there.
 #[derive(IntoElement)]
 pub struct Popup {
     at: Point<Pixels>,
@@ -74,7 +81,7 @@ impl Styled for Popup {
 }
 
 impl RenderOnce for Popup {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             at,
             menu,
@@ -83,10 +90,30 @@ impl RenderOnce for Popup {
             sticky,
             sheet,
         } = self;
+        let viewport = window.viewport_size();
+        let sheet = sheet || viewport.height > viewport.width;
         // A sheet is picked by tapping, so no press is held over it.
-        let menu = match sheet {
+        let mut menu = match sheet {
             true => menu.sheet(),
             false => menu.pressed_at(at),
+        };
+        // A sheet caps its height, so it always carries a scrollbar, its own where the
+        // menu brought one and a kept one where it did not.
+        let menu = match sheet {
+            true => {
+                let view = window.current_view();
+                let id = menu
+                    .element_id()
+                    .unwrap_or_else(|| ElementId::Name("menu".into()));
+                let key = ElementId::NamedChild(Arc::new(id), "sheet-scroll".into());
+                let scrollbar =
+                    window.use_keyed_state(key, cx, |_, _| Scrollbar::inset().watching(view));
+                if menu.scrollbar_entity().is_none() {
+                    scrollbar.update(cx, |bar, _| bar.watch(view));
+                }
+                menu.scrollbar_if_none(scrollbar)
+            }
+            false => menu,
         };
         let (menu, nudge) = match above {
             true => (menu.above(), point(NUDGE, -NUDGE)),
@@ -95,7 +122,19 @@ impl RenderOnce for Popup {
         let menu = match close {
             None => menu,
             Some(close) => {
-                let close = Rc::new(close);
+                // Closing leaves no submenu open and the sheet back at its top, so the
+                // next showing starts on the menu itself wherever this one ended.
+                let states = menu.submenu_states();
+                let bar = menu.scrollbar_entity();
+                let close = Rc::new(move |_: &(), window: &mut Window, cx: &mut App| {
+                    for state in &states {
+                        state.reset();
+                    }
+                    if let Some(bar) = bar.as_ref() {
+                        bar.read(cx).scroll().set_offset(Point::default());
+                    }
+                    close(&(), window, cx);
+                });
                 let outside = close.clone();
                 let toggled = close.clone();
                 let searches = menu.searches();

@@ -593,7 +593,7 @@ impl QueuePanel {
                     .gap_1()
                     .min_w_0()
                     .child(
-                        ui::InlineLinks::artists(
+                        ui::InlineLinks::listed_artists(
                             SharedString::from(format!("queue-track-artist-{key}")),
                             &track.artist_refs,
                             track.artists.clone(),

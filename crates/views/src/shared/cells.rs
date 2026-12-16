@@ -389,7 +389,8 @@ impl RenderOnce for LinkCell {
     }
 }
 
-/// The artists of a row as links, each opening its artist's page.
+/// The artists of a row as links, each opening its artist's page, plain text in portrait
+/// so a tap on the row cannot land on an artist instead.
 #[derive(IntoElement)]
 pub(crate) struct ArtistsCell {
     base: Div,
@@ -407,7 +408,7 @@ impl ArtistsCell {
         Self {
             base: cell.frame(),
             tipped: cell.tipped,
-            links: InlineLinks::artists(
+            links: InlineLinks::listed_artists(
                 SharedString::new_static("artist"),
                 artists,
                 fallback,
@@ -688,8 +689,12 @@ impl ArtistsUnder {
         color: Hsla,
         quiet: bool,
     ) -> Self {
-        let links =
-            InlineLinks::artists(SharedString::new_static("artist"), artists, fallback, color);
+        let links = InlineLinks::listed_artists(
+            SharedString::new_static("artist"),
+            artists,
+            fallback,
+            color,
+        );
         Self {
             links: links.truncate().quiet(quiet),
         }

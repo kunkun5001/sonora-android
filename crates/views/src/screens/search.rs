@@ -1014,7 +1014,7 @@ impl SearchView {
             .size(Text::Title)
             .weight(FontWeight::BOLD)
             .bare_meta(
-                InlineLinks::artists(
+                InlineLinks::listed_artists(
                     "best-artist-link",
                     artists,
                     hit.meta(false),

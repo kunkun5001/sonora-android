@@ -1107,7 +1107,7 @@ impl LibraryView {
         let played = pressed.clone();
         let current = listing.read(cx).delegate().source().now_playing(row, cx);
         let playing = current == Some(true);
-        let artists = ui::InlineLinks::artists(
+        let artists = ui::InlineLinks::listed_artists(
             SharedString::from(format!("library-track-artist-{display}")),
             &track.artist_refs,
             track.artists.clone(),

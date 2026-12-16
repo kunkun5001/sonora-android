@@ -235,7 +235,15 @@ pub trait TableSource: 'static {
         false
     }
 
-    fn context_menu(&self, _rows: &[usize], _visible: &[Self::Field], _cx: &App) -> Option<Menu> {
+    /// The menu of the picked rows. `window` says what shape the menu stands in, so a
+    /// source can keep an entry a portrait row's plain text no longer links to.
+    fn context_menu(
+        &self,
+        _rows: &[usize],
+        _visible: &[Self::Field],
+        _window: &Window,
+        _cx: &App,
+    ) -> Option<Menu> {
         None
     }
 
@@ -2744,7 +2752,7 @@ impl<S: TableSource> TableState<S> {
                     if this
                         .delegate
                         .source
-                        .context_menu(&rows, &visible, cx)
+                        .context_menu(&rows, &visible, window, cx)
                         .is_some()
                     {
                         this.delegate.source.context_menu_will_open(&rows, cx);
@@ -3108,7 +3116,7 @@ impl<S: TableSource> Render for TableState<S> {
             let visible = self.delegate.visible();
             self.delegate
                 .source
-                .context_menu(&open.rows, &visible, cx)
+                .context_menu(&open.rows, &visible, window, cx)
                 .map(|menu| {
                     Popup::new(open.at, menu).on_close(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;

@@ -5,7 +5,7 @@ use std::io::Write as _;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, SharedString, TextAlign};
+use gpui::{AnyElement, App, Entity, SharedString, TextAlign, Window};
 use i18n::t;
 use music::Album;
 use music::ItemId;
@@ -407,7 +407,13 @@ impl TableSource for AlbumSource {
         true
     }
 
-    fn context_menu(&self, rows: &[usize], _visible: &[AlbumField], cx: &App) -> Option<Menu> {
+    fn context_menu(
+        &self,
+        rows: &[usize],
+        _visible: &[AlbumField],
+        _window: &Window,
+        cx: &App,
+    ) -> Option<Menu> {
         let album = self.at(*rows.first()?, cx)?;
         Some(Item::Album(album).menu(&self.menu, self.playback.clone(), false, cx))
     }

@@ -5,7 +5,7 @@ use std::hash::{BuildHasher as _, RandomState};
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, SharedString};
+use gpui::{AnyElement, App, Entity, SharedString, Window};
 use i18n::t;
 use music::ItemId;
 use music::SavedArtist;
@@ -253,7 +253,13 @@ impl TableSource for ArtistSource {
         true
     }
 
-    fn context_menu(&self, rows: &[usize], _visible: &[ArtistField], cx: &App) -> Option<Menu> {
+    fn context_menu(
+        &self,
+        rows: &[usize],
+        _visible: &[ArtistField],
+        _window: &Window,
+        cx: &App,
+    ) -> Option<Menu> {
         Some(artist_menu(
             self.at(*rows.first()?, cx)?,
             self.playback.clone(),

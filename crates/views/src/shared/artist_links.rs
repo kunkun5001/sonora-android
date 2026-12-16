@@ -18,6 +18,17 @@ pub(crate) trait ArtistLinks {
         fallback: impl Into<SharedString>,
         color: Hsla,
     ) -> Self;
+
+    /// The artists of a list row, linked as [`artists`](ArtistLinks::artists) links them
+    /// except in a portrait window, where the names stand as plain text so a tap meant for
+    /// the row cannot land on an artist instead. The row's own menu still goes to the
+    /// artist, and a right click on a name still opens the artist's menu.
+    fn listed_artists(
+        id: impl Into<SharedString>,
+        artists: &[ArtistRef],
+        fallback: impl Into<SharedString>,
+        color: Hsla,
+    ) -> Self;
 }
 
 impl ArtistLinks for InlineLinks {
@@ -27,42 +38,62 @@ impl ArtistLinks for InlineLinks {
         fallback: impl Into<SharedString>,
         color: Hsla,
     ) -> Self {
-        InlineLinks::new(
-            id,
-            artists.iter().map(|artist| {
-                InlineLink::new(
-                    artist.name.clone(),
-                    artist.id.clone().map(|id| id.text().into()),
-                )
-            }),
-            fallback,
-            color,
-        )
-        .on_click(|id, cx| navigate(Destination::Artist(id), cx))
-        .on_rest(|id, resting, cx| rest(Peek::Artist(routed(&id)), Spot::Link, resting, cx))
-        .on_secondary(|link, event, window, cx| {
-            let Some(id) = link.value.as_deref().map(routed) else {
-                return;
-            };
-            let sonora = Sonora::global(cx);
-            let artist = sonora
-                .library
-                .read(cx)
-                .artist(&id)
-                .cloned()
-                .unwrap_or_else(|| SavedArtist {
-                    id,
-                    name: link.label.to_string(),
-                    ..SavedArtist::default()
-                });
-            let playback = sonora.playback.clone();
-            CardMenu::opener(Item::Artist(artist), playback)(event, window, cx);
-        })
-        .pin_with(|link, cx| {
-            let id = routed(link.value.as_deref()?);
-            let library = Sonora::global(cx).library.read(cx);
-            let cover = library.artist(&id).and_then(|artist| artist.cover.clone());
-            Some(Pin::new(PinKind::Artist, id.to_string(), link.label.as_ref()).cover(cover))
-        })
+        artist_links(id, artists, fallback, color)
     }
+
+    fn listed_artists(
+        id: impl Into<SharedString>,
+        artists: &[ArtistRef],
+        fallback: impl Into<SharedString>,
+        color: Hsla,
+    ) -> Self {
+        artist_links(id, artists, fallback, color).unlinked_in_portrait()
+    }
+}
+
+/// The linked artist line both entries above draw, before a listed one gives its links up
+/// in portrait.
+fn artist_links(
+    id: impl Into<SharedString>,
+    artists: &[ArtistRef],
+    fallback: impl Into<SharedString>,
+    color: Hsla,
+) -> InlineLinks {
+    InlineLinks::new(
+        id,
+        artists.iter().map(|artist| {
+            InlineLink::new(
+                artist.name.clone(),
+                artist.id.clone().map(|id| id.text().into()),
+            )
+        }),
+        fallback,
+        color,
+    )
+    .on_click(|id, cx| navigate(Destination::Artist(id), cx))
+    .on_rest(|id, resting, cx| rest(Peek::Artist(routed(&id)), Spot::Link, resting, cx))
+    .on_secondary(|link, event, window, cx| {
+        let Some(id) = link.value.as_deref().map(routed) else {
+            return;
+        };
+        let sonora = Sonora::global(cx);
+        let artist = sonora
+            .library
+            .read(cx)
+            .artist(&id)
+            .cloned()
+            .unwrap_or_else(|| SavedArtist {
+                id,
+                name: link.label.to_string(),
+                ..SavedArtist::default()
+            });
+        let playback = sonora.playback.clone();
+        CardMenu::opener(Item::Artist(artist), playback)(event, window, cx);
+    })
+    .pin_with(|link, cx| {
+        let id = routed(link.value.as_deref()?);
+        let library = Sonora::global(cx).library.read(cx);
+        let cover = library.artist(&id).and_then(|artist| artist.cover.clone());
+        Some(Pin::new(PinKind::Artist, id.to_string(), link.label.as_ref()).cover(cover))
+    })
 }

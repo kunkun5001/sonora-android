@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use ui::{ActiveTheme as _, Filter, FilterChange, FlagAxis, RangeAxis, Unit};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, TextAlign};
+use gpui::{AnyElement, App, Entity, TextAlign, Window};
 use i18n::t;
 use music::ItemId;
 use music::Playlist;
@@ -417,7 +417,13 @@ impl TableSource for PlaylistSource {
         true
     }
 
-    fn context_menu(&self, rows: &[usize], _visible: &[PlaylistField], cx: &App) -> Option<Menu> {
+    fn context_menu(
+        &self,
+        rows: &[usize],
+        _visible: &[PlaylistField],
+        _window: &Window,
+        cx: &App,
+    ) -> Option<Menu> {
         let row = *rows.first()?;
         let item = match self.folder(row, cx) {
             Some(folder) => Item::Folder(folder_pin(folder, cx)),
