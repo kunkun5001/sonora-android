@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Android no longer crashes on a slow start while something is playing.
+- Android no longer stops a few times right after an update.
 - Android scrolls with the mouse wheel and the Quest thumbstick.
 - The portrait player's cover no longer slides under the playing-from name on a short panel.
 - A local song's cover no longer stays a placeholder beside the lyrics or queue when its small copy failed to load once.

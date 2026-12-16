@@ -54,16 +54,25 @@ class MediaPlaybackService : Service() {
                 SonoraMedia.onStoppedService()
                 stopSelf()
             }
-            SonoraMedia.ACTION_PLAY -> SonoraMedia.command(SonoraMedia.CMD_PLAY)
-            SonoraMedia.ACTION_PAUSE -> SonoraMedia.command(SonoraMedia.CMD_PAUSE)
-            SonoraMedia.ACTION_TOGGLE -> SonoraMedia.command(SonoraMedia.CMD_TOGGLE)
-            SonoraMedia.ACTION_NEXT -> SonoraMedia.command(SonoraMedia.CMD_NEXT)
-            SonoraMedia.ACTION_PREVIOUS -> SonoraMedia.command(SonoraMedia.CMD_PREVIOUS)
-            SonoraMedia.ACTION_SEEK -> SonoraMedia.command(
+            SonoraMedia.ACTION_PLAY -> transport(SonoraMedia.CMD_PLAY)
+            SonoraMedia.ACTION_PAUSE -> transport(SonoraMedia.CMD_PAUSE)
+            SonoraMedia.ACTION_TOGGLE -> transport(SonoraMedia.CMD_TOGGLE)
+            SonoraMedia.ACTION_NEXT -> transport(SonoraMedia.CMD_NEXT)
+            SonoraMedia.ACTION_PREVIOUS -> transport(SonoraMedia.CMD_PREVIOUS)
+            SonoraMedia.ACTION_SEEK -> transport(
                 SonoraMedia.CMD_SEEK,
                 intent.getLongExtra(SonoraMedia.EXTRA_POSITION, 0L),
             )
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * A command the native side could not take means this process was started by a leftover
+     * notification action alone (after an update, say) and holds no playback, so the service
+     * stops instead of lingering.
+     */
+    private fun transport(action: Int, position: Long = 0L) {
+        if (!SonoraMedia.command(action, position)) stopSelf()
     }
 }

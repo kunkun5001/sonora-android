@@ -87,12 +87,12 @@ object SonoraMedia {
 
         val created = MediaSession(app, "Sonora").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = command(CMD_PLAY)
-                override fun onPause() = command(CMD_PAUSE)
-                override fun onStop() = command(CMD_PAUSE)
-                override fun onSkipToNext() = command(CMD_NEXT)
-                override fun onSkipToPrevious() = command(CMD_PREVIOUS)
-                override fun onSeekTo(pos: Long) = command(CMD_SEEK, pos)
+                override fun onPlay() { command(CMD_PLAY) }
+                override fun onPause() { command(CMD_PAUSE) }
+                override fun onStop() { command(CMD_PAUSE) }
+                override fun onSkipToNext() { command(CMD_NEXT) }
+                override fun onSkipToPrevious() { command(CMD_PREVIOUS) }
+                override fun onSeekTo(pos: Long) { command(CMD_SEEK, pos) }
             })
         }
         session = created
@@ -128,9 +128,21 @@ object SonoraMedia {
         publish()
     }
 
-    fun command(action: Int, position: Long = 0L) {
-        nativeMediaCommand(action, position.coerceAtLeast(0))
-    }
+    /**
+     * Hands a transport command to Rust. Answers false when the native library is not loaded
+     * in this process: after an update (or a process kill) a leftover notification action can
+     * start [MediaPlaybackService] on its own, before any Activity has loaded the library
+     * through `SonoraBridge`. Nothing can be playing in such a process, so the command is
+     * dropped instead of crashing on the unresolved native method.
+     */
+    fun command(action: Int, position: Long = 0L): Boolean =
+        try {
+            nativeMediaCommand(action, position.coerceAtLeast(0))
+            true
+        } catch (error: UnsatisfiedLinkError) {
+            Log.w(TAG, "dropping media command $action; native library not loaded", error)
+            false
+        }
 
     /** MediaPlaybackService asks for the current notification when it goes foreground. */
     fun buildNotification(): Notification? {
