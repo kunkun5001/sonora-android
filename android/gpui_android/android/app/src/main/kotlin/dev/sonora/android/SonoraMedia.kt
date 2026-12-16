@@ -62,6 +62,8 @@ object SonoraMedia {
     private var artwork: Bitmap? = null
     private var artworkKey: String? = null
     private var foreground = false
+    private var foregroundPending = false
+    private var foregroundPendingSince = 0L
 
     /** Creates the channel and session. Safe to call again when a new Activity appears. */
     fun configure(context: Context) {
@@ -199,16 +201,40 @@ object SonoraMedia {
         return builder.build()
     }
 
+    /**
+     * A bare notification for answering a foreground-service start whose track has already
+     * gone away. Android requires startForeground() within a few seconds of the start
+     * request and kills the process otherwise, so the service posts this and stops at once.
+     */
+    fun fallbackNotification(context: Context): Notification =
+        Notification.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Sonora")
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .build()
+
+    /** Whether there is a track to keep a notification for. */
+    fun hasTrack(): Boolean = !stopped && title != null
+
+    /** Whether playback still wants the service in the foreground. */
+    fun shouldStayForeground(): Boolean = playing && hasTrack()
+
     fun onForeground() {
         foreground = true
+        foregroundPending = false
     }
 
     fun onDetached() {
         foreground = false
+        foregroundPending = false
     }
 
     fun onStoppedService() {
         foreground = false
+        foregroundPending = false
     }
 
     private fun publish() {
@@ -219,6 +245,11 @@ object SonoraMedia {
         if (stopped || title == null) {
             manager.cancel(NOTIFICATION_ID)
             mediaSession.isActive = false
+            if (foreground) {
+                app.startService(
+                    Intent(app, MediaPlaybackService::class.java).setAction(ACTION_STOP),
+                )
+            }
             return
         }
 
@@ -227,13 +258,30 @@ object SonoraMedia {
         val notification = buildNotification() ?: return
         manager.notify(NOTIFICATION_ID, notification)
 
+        // A start request that is still waiting for the service to go foreground must not be
+        // issued again: on a heavy cold start each repeat queues another start the service
+        // has to answer inside Android's few-second deadline. The pending flag clears when
+        // the service reports back, and goes stale after ten seconds in case it never does.
+        if (foregroundPending &&
+            SystemClock.elapsedRealtime() - foregroundPendingSince > 10_000L
+        ) {
+            foregroundPending = false
+        }
+
         when {
-            playing && !foreground -> {
+            playing && !foreground && !foregroundPending -> {
                 val intent = Intent(app, MediaPlaybackService::class.java).setAction(ACTION_START)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    app.startForegroundService(intent)
-                } else {
-                    app.startService(intent)
+                foregroundPending = true
+                foregroundPendingSince = SystemClock.elapsedRealtime()
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        app.startForegroundService(intent)
+                    } else {
+                        app.startService(intent)
+                    }
+                } catch (error: Exception) {
+                    foregroundPending = false
+                    Log.w(TAG, "cannot start the playback service", error)
                 }
             }
             !playing && foreground -> {

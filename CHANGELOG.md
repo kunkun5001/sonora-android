@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Android no longer crashes on a slow start while something is playing.
+
 ## [0.54.0] - 2026-12-15
 
 ### Added
