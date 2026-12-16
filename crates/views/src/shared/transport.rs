@@ -18,6 +18,9 @@ pub(crate) struct LikeButton {
     station: bool,
     playback: Entity<Playback>,
     frosted: bool,
+    /// The portrait mini player's heart, a step up from the bar's, beside
+    /// its play button at the row's right end.
+    mini: bool,
 }
 
 /// The shuffle, previous, play, next and repeat buttons of a player. `big` is only true in
@@ -41,6 +44,13 @@ pub(crate) struct Transport {
 const PHONE_PLAY: Pixels = px(52.);
 const PHONE_STEP: Pixels = px(44.);
 const PHONE_SIDE: Pixels = px(40.);
+/// The portrait mini player's heart and play button: touch areas a step up
+/// from a small bar button's, with glyphs to match, without taking much
+/// more of the title's room. The play button stands the larger of the two.
+const MINI_HEART: Pixels = px(36.);
+const MINI_HEART_GLYPH: Pixels = px(20.);
+const MINI_PLAY: Pixels = px(40.);
+const MINI_PLAY_GLYPH: Pixels = px(24.);
 
 impl LikeButton {
     pub(crate) fn new(track: Option<&music::Track>, playback: &Entity<Playback>, cx: &App) -> Self {
@@ -52,12 +62,19 @@ impl LikeButton {
             station: ListenMode::of(track).live(),
             playback: playback.clone(),
             frosted: false,
+            mini: false,
         }
     }
 
     /// Blurs the hover fill, for a heart floating over the ambient background.
     pub(crate) fn frosted(mut self, frosted: bool) -> Self {
         self.frosted = frosted;
+        self
+    }
+
+    /// Sets the heart at the portrait mini player's size; see `MINI_HEART`.
+    pub(crate) fn mini(mut self) -> Self {
+        self.mini = true;
         self
     }
 }
@@ -74,7 +91,10 @@ impl RenderOnce for LikeButton {
         Button::new("toggle-liked-track")
             .ghost()
             .backgroundless()
-            .small()
+            .when(!self.mini, Button::small)
+            .when(self.mini, |button| {
+                button.size(MINI_HEART).icon_size(MINI_HEART_GLYPH)
+            })
             .icon(match saved {
                 true => "icons/heart-filled.svg",
                 false => "icons/heart.svg",
@@ -161,7 +181,15 @@ impl RenderOnce for Transport {
             .when(!self.toggle_only, |this| {
                 this.child(previous(playback, frosted, phone, waiting.as_ref(), cx))
             })
-            .child(toggle(playback, big, frosted, phone, waiting.as_ref(), cx))
+            .child(toggle(
+                playback,
+                big,
+                frosted,
+                phone,
+                self.toggle_only,
+                waiting.as_ref(),
+                cx,
+            ))
             .when(!self.toggle_only, |this| {
                 this.child(next(playback, frosted, phone, waiting.as_ref(), cx))
             })
@@ -200,6 +228,7 @@ fn toggle(
     big: bool,
     frosted: bool,
     phone: bool,
+    mini: bool,
     waiting: Option<&Waiting>,
     cx: &App,
 ) -> Button {
@@ -223,8 +252,11 @@ fn toggle(
     let button = Button::new("play-pause")
         .ghost()
         .when(frosted, Button::frosted)
-        .when(!big && !phone, Button::small)
+        .when(!big && !phone && !mini, Button::small)
         .when(phone, |button| button.size(PHONE_PLAY).icon_size(px(36.)))
+        .when(mini, |button| {
+            button.size(MINI_PLAY).icon_size(MINI_PLAY_GLYPH)
+        })
         .icon(icon)
         .tooltip_above(tooltip)
         .disabled(idle)

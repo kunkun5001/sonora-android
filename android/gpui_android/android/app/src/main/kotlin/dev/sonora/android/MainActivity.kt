@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
         // Density and night mode can change without a surface change; Rust re-reads both.
         nativeOnConfigurationChanged(
             bridge.density(),
-            bridge.isNightMode(),
+            bridge.nightMode(),
             bridge.refreshRate(),
         )
     }
@@ -210,7 +210,7 @@ class MainActivity : ComponentActivity() {
     private external fun nativeInit(bridge: SonoraBridge, context: android.content.Context)
     private external fun nativeOnLifecycle(phase: Int)
     private external fun nativeOnTrimMemory(level: Int)
-    private external fun nativeOnConfigurationChanged(density: Float, night: Boolean, refresh: Float)
+    private external fun nativeOnConfigurationChanged(density: Float, night: Int, refresh: Float)
     private external fun nativeShutdown()
 
     /** Asks Rust to take a back press; true when it did, false at the root. */

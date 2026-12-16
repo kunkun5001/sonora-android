@@ -129,8 +129,10 @@ pub struct AndroidWindow {
     /// Back button handler for Android's onBackPressed
     on_back_handler: RefCell<Option<Box<dyn FnMut()>>>,
 
-    /// Seeded from `Configuration.uiMode` and refreshed by JNI.
-    night_mode: Cell<bool>,
+    /// Seeded from `Configuration.uiMode` and refreshed by JNI. `None`
+    /// where the system does not say, as Horizon OS may leave it undefined.
+    night_mode: Cell<Option<bool>>,
+    on_appearance_changed: RefCell<Option<Box<dyn FnMut()>>>,
 
     /// Latest safe-area/IME insets, in logical pixels.
     insets: RefCell<WindowInsets>,
@@ -142,7 +144,7 @@ impl AndroidWindow {
     pub fn new(
         handle: AnyWindowHandle,
         display: AndroidDisplay,
-        night_mode: bool,
+        night_mode: Option<bool>,
     ) -> anyhow::Result<Self> {
         let density = display.scale();
         let display_size = display.bounds().size;
@@ -188,6 +190,7 @@ impl AndroidWindow {
             on_hover_status_change: RefCell::new(None),
             on_back_handler: RefCell::new(None),
             night_mode: Cell::new(night_mode),
+            on_appearance_changed: RefCell::new(None),
             insets: RefCell::new(WindowInsets::default()),
             touch: TouchRouter::default(),
         })
@@ -195,13 +198,21 @@ impl AndroidWindow {
 
     /// Apply `onConfigurationChanged`. Density changes move the logical window size even when
     /// the physical surface size does not change, so recompute it from the last surface size.
-    pub fn update_configuration(&mut self, density: f32, refresh: f32, night_mode: bool) {
+    pub fn update_configuration(&mut self, density: f32, refresh: f32, night_mode: Option<bool>) {
         log::info!(
-            "android config: density={density} refresh={refresh} surface={:?}",
+            "android config: density={density} refresh={refresh} night={night_mode:?} surface={:?}",
             self.surface.size()
         );
         self.display.update_metrics(density, refresh);
-        self.night_mode.set(night_mode);
+        let appearance_changed = self.night_mode.replace(night_mode) != night_mode;
+        if appearance_changed {
+            // GPUI's appearance observers — Sonora's system theme among
+            // them — only hear about a change through this callback.
+            if let Some(callback) = self.on_appearance_changed.borrow_mut().as_mut() {
+                callback();
+            }
+            self.schedule_frame();
+        }
 
         let density = self.display.scale();
         *self.scale_factor.borrow_mut() = density;
@@ -716,10 +727,11 @@ impl PlatformWindow for AndroidWindow {
     // ---- appearance ----------------------------------------------------------
 
     fn appearance(&self) -> WindowAppearance {
-        if self.night_mode.get() {
-            WindowAppearance::Dark
-        } else {
-            WindowAppearance::Light
+        // Undefined, as Horizon OS may leave it, stands as dark: the Quest
+        // shell's own look, rather than forcing the light theme.
+        match self.night_mode.get() {
+            Some(false) => WindowAppearance::Light,
+            Some(true) | None => WindowAppearance::Dark,
         }
     }
 
@@ -970,7 +982,9 @@ impl PlatformWindow for AndroidWindow {
 
     fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {}
 
-    fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+        *self.on_appearance_changed.borrow_mut() = Some(callback);
+    }
 
     fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
     }

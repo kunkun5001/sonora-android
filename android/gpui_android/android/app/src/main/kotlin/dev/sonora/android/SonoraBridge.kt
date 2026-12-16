@@ -431,9 +431,18 @@ class SonoraBridge(
 
     fun density(): Float = context.resources.displayMetrics.density
     fun refreshRate(): Float = surfaceView.display?.refreshRate ?: 60f
-    fun isNightMode(): Boolean =
-        (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+    /**
+     * The system's night mode as Rust reads it: 2 for night, 1 for day, 0
+     * when the system does not say. Horizon OS may leave it undefined,
+     * which is not the same as day: Rust falls back to dark there, the
+     * Quest shell's own look, instead of forcing the light theme.
+     */
+    fun nightMode(): Int =
+        when (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) {
+            Configuration.UI_MODE_NIGHT_YES -> 2
+            Configuration.UI_MODE_NIGHT_NO -> 1
+            else -> 0
+        }
 
     private fun imeVisible(): Boolean =
         ViewCompat.getRootWindowInsets(textInput)?.isVisible(WindowInsetsCompat.Type.ime()) == true

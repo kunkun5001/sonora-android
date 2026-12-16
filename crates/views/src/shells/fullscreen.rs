@@ -39,7 +39,7 @@ use crate::shared::shell_swap::{
     COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
     ShellDrag, ShellScrub, ShellSwap,
 };
-use crate::shared::track_preview::{preview_card, preview_track};
+use crate::shared::track_preview::{SideSettle, preview_card, preview_opacity, preview_track};
 use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::visualizer::{SpectrumLook, SpectrumView, VisualizerDrive};
 use crate::shared::volume::{
@@ -140,13 +140,6 @@ const PULL_FLING: Pixels = px(45.);
 /// alone, and how far a press may wander before its direction locks.
 const PULL_SIDE_FLICK: Pixels = px(20.);
 const PULL_LOCK: Pixels = px(LOCK_SLOP);
-/// The sideways swipe over which the player fades a little as it follows.
-const PULL_FADE: Pixels = px(240.);
-/// How much of a sideways swipe the player itself travels; the rest of the
-/// finger's travel goes into the preview peeking in beside the cover.
-const PULL_FOLLOW: f32 = 0.6;
-/// How close to its place a pulled player springing back has to come to count as landed.
-const PULL_REST: f32 = 0.1;
 /// How long after a pull ends its release click is kept from counting towards a
 /// double click, a little past the second pull a listener might make at once.
 const PULL_CLICK_GUARD: Duration = Duration::from_millis(400);
@@ -229,8 +222,10 @@ pub struct FullscreenView {
     pull: Option<Pull>,
     /// A scrub let go short of folding, springing the player back open.
     pull_back: Option<Sprung>,
-    /// A sideways swipe let go, springing the player back from beside its place.
-    pull_back_side: Option<Sprung>,
+    /// A sideways swipe let go, settling the cover and title page and the
+    /// preview page beside it: back home when let go short, or on to the
+    /// preview's place when it committed to a skip.
+    pull_side_settle: Option<SideSettle>,
     /// Where the cover's row last drew, which a touch pull has to start inside.
     pull_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// When a pull last ended having travelled, so the click its release makes is not
@@ -406,7 +401,7 @@ impl FullscreenView {
             volume_bar: ScrubberState::new("fullscreen-volume"),
             pull: None,
             pull_back: None,
-            pull_back_side: None,
+            pull_side_settle: None,
             pull_bounds: Rc::new(Cell::new(Bounds::default())),
             pull_released: None,
             sessions: cx.new(SessionsButton::new),
@@ -426,11 +421,14 @@ impl FullscreenView {
     /// hides the cursor over the workspace. Either way the view next shows with its controls up.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.on_show = shown;
+        // A committed sideways swipe whose page is still travelling owes
+        // its skip before the player goes away or comes back, since the
+        // spring only steps while the player draws.
+        self.flush_side_settle(cx);
         match shown {
             true => {
                 self.pull = None;
                 self.pull_back = None;
-                self.pull_back_side = None;
                 self.flip(true);
                 self.hidden = SpringState {
                     position: 0.,
@@ -960,7 +958,9 @@ impl FullscreenView {
         // swipe that started asleep shows what it is doing.
         self.press(cx);
         self.pull_back = None;
-        self.pull_back_side = None;
+        // A new pull over a committed swipe still travelling makes that
+        // skip at once, so the pages start from the track it landed on.
+        self.flush_side_settle(cx);
         self.pull = Some(Pull {
             origin: position,
             axis: None,
@@ -1052,21 +1052,36 @@ impl FullscreenView {
                         || (pull.side.abs() >= PULL_SIDE_FLICK
                             && velocity.x.abs() > SIDE_FLICK_SPEED
                             && (velocity.x < 0.) == (side < 0.)));
-                if flung {
-                    // Left is the next track; right is the one before it.
-                    self.playback
-                        .update(cx, |playback, cx| match pull.side < Pixels::ZERO {
-                            true => playback.next(cx),
-                            false => playback.previous_track(cx),
-                        });
-                }
                 if side != 0. {
-                    // Back at the speed the finger was carrying it, so
-                    // letting go does not stop it dead for a frame; a
-                    // cancelled pull hands over the same way.
-                    let mut back = Sprung::at(Self::side_follow(side));
-                    back.set_velocity(velocity.x * 1000.);
-                    self.pull_back_side = Some(back);
+                    // The two pages settle together at the speed the finger
+                    // was carrying them, so letting go does not stop them
+                    // dead for a frame: back home when the swipe fell
+                    // short, or on to the preview page's place when it
+                    // committed, where the skip itself lands. Left is the
+                    // next track; right is the one before it, never a
+                    // restart. With no cover measured there is no page to
+                    // travel to, so a committed swipe skips at once.
+                    let pitch = self.side_pitch(cx);
+                    let (target, skip) = match (flung, pitch > 0.) {
+                        (true, true) => (side.signum() * pitch, Some(side < 0.)),
+                        (true, false) => {
+                            self.skip_side(side < 0., cx);
+                            (0., None)
+                        }
+                        (false, _) => (0., None),
+                    };
+                    let from = self
+                        .playback
+                        .read(cx)
+                        .shown_track(cx)
+                        .and_then(|track| track.id);
+                    self.pull_side_settle = Some(SideSettle::new(
+                        Self::side_follow(side),
+                        velocity.x * 1000.,
+                        target,
+                        skip,
+                        from,
+                    ));
                     cx.notify();
                 }
             }
@@ -1107,14 +1122,16 @@ impl FullscreenView {
     /// root keeps drawing both shells by it until it lands. A panel
     /// opening or the window turning landscape drops the pull where it
     /// stands, scrub and all.
-    fn scrub_back_step(&mut self, window: &mut Window, cx: &mut App) {
+    fn scrub_back_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !portrait(window) || self.panel.is_some() {
             if self.pull.is_some() || self.pull_back.is_some() {
                 ShellScrub::clear(cx);
             }
             self.pull = None;
             self.pull_back = None;
-            self.pull_back_side = None;
+            // A panel or a turn to landscape drops the pages where they
+            // stand, but a committed swipe still owes its skip.
+            self.schedule_side_flush(window, cx);
             return;
         }
         let Some(back) = self.pull_back.as_mut() else {
@@ -1138,26 +1155,80 @@ impl FullscreenView {
         side.signum() * (side.abs() - LOCK_SLOP).max(0.)
     }
 
-    /// How far beside its place the player stands for a sideways swipe,
-    /// following the press while one is under way and springing back once it
-    /// is let go, whether it skipped a track or fell short.
-    fn pull_side_offset(&mut self, window: &mut Window, cx: &App) -> Pixels {
+    /// How far apart the playing page and the preview page beside it
+    /// stand: a cover's width and the gap between pages, so the two never
+    /// overlap however far the swipe travels. Zero while no cover has
+    /// drawn to measure.
+    fn side_pitch(&self, cx: &App) -> f32 {
+        let cover = self.cover_bounds.get().size.width;
+        match cover > Pixels::ZERO {
+            true => (cover + cx.theme().metrics.pad * 2.) / px(1.),
+            false => 0.,
+        }
+    }
+
+    /// Skips the way a committed sideways swipe said: forward to the next
+    /// track, back to the one before it, never a restart.
+    fn skip_side(&self, forward: bool, cx: &mut App) {
+        self.playback.update(cx, |playback, cx| match forward {
+            true => playback.next(cx),
+            false => playback.previous_track(cx),
+        });
+    }
+
+    /// Makes the skip a committed sideways swipe still travelling owes,
+    /// at once, and drops its settle. A swipe let go short owes nothing.
+    fn flush_side_settle(&mut self, cx: &mut App) {
+        if let Some(settle) = self.pull_side_settle.take()
+            && let Some(forward) = settle.owed_skip(&self.playback, cx)
+        {
+            self.skip_side(forward, cx);
+        }
+    }
+
+    /// How far beside its place the cover and title page stands for a
+    /// sideways swipe, following the finger one to one while one is under
+    /// way and settling with the preview page beside it once let go. A
+    /// committed swipe makes its skip as the preview lands in the playing
+    /// page's place, so the change itself moves nothing on screen.
+    fn pull_side_offset(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pixels {
         if !portrait(window) || self.panel.is_some() {
-            self.pull_back_side = None;
+            self.schedule_side_flush(window, cx);
             return Pixels::ZERO;
         }
         if let Some(pull) = &self.pull {
             return px(Self::side_follow(pull.side / px(1.)));
         }
-        let Some(back) = self.pull_back_side.as_mut() else {
+        let Some(settle) = self.pull_side_settle.as_mut() else {
             return Pixels::ZERO;
         };
-        let at = back.follow(0., Springs::RESPONSIVE, PULL_REST, window, cx);
-        if at.abs() <= PULL_REST {
-            self.pull_back_side = None;
-            return Pixels::ZERO;
+        let landed = settle.step(window, cx);
+        let at = settle.offset();
+        if landed {
+            match settle.committed() {
+                // The preview stands in the playing page's place; the skip
+                // lands next frame, off the render path, and the new page
+                // stands exactly where the preview did.
+                true => self.schedule_side_flush(window, cx),
+                false => self.pull_side_settle = None,
+            }
+            return match at == 0. {
+                true => Pixels::ZERO,
+                false => px(at),
+            };
         }
         px(at)
+    }
+
+    /// Hands a committed swipe's owed skip to the next frame, once, for
+    /// the paths that notice it while the player draws.
+    fn schedule_side_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settle) = self.pull_side_settle.as_mut() else {
+            return;
+        };
+        if settle.mark_scheduled() {
+            cx.on_next_frame(window, |this, _, cx| this.flush_side_settle(cx));
+        }
     }
 
     /// Listens across the whole window while a pull is under way, so it keeps following
@@ -2262,52 +2333,55 @@ impl Render for FullscreenView {
         let pullable = portrait(window) && self.panel.is_none();
         self.scrub_back_step(window, cx);
         let pull_side = self.pull_side_offset(window, cx);
-        // The track a sideways swipe is about to skip to, peeking in beside
-        // the cover while the finger is still down. It stands a cover's
-        // width over from the cover's own place, so the player's sideways
-        // follow carries both together, and fades in with the swipe.
-        let side_preview = self
+        // The track a sideways swipe is about to skip to, standing as the
+        // page beside the playing one: a cover's width and the page gap
+        // over, at the same size and height, title and artist in the same
+        // rows. The two pages move together one to one with the finger, at
+        // that fixed spacing, so neither cover nor title ever stands over
+        // the other; the preview only fades in as it leaves the edge. It
+        // stays through the settle after the finger lifts, sliding back
+        // out on a short swipe or into the playing page's place on a
+        // committed one.
+        let side_forward = match self
             .pull
             .as_ref()
             .filter(|pull| pull.axis == Some(PullAxis::Side))
-            .and_then(|pull| {
-                let side = pull.side / px(1.);
-                if side.abs() <= PULL_LOCK / px(1.) {
-                    return None;
-                }
-                let track = preview_track(&self.playback, side < 0., cx)?;
-                let cover = self.cover_bounds.get();
-                if cover.size.width <= Pixels::ZERO {
-                    return None;
-                }
-                let origin = self.root_origin.get();
-                let sign = match side < 0. {
-                    true => 1.,
-                    false => -1.,
-                };
-                let left =
-                    cover.left() - origin.x + (cover.size.width + theme.metrics.pad * 2.) * sign;
-                let top = cover.top() - origin.y;
-                // The portrait cover is two thirds of the window wide, so a
-                // page standing a cover's width over starts mostly off-screen
-                // and the commit distance alone never brings its title in.
-                // The preview closes part of that page gap as the swipe
-                // progresses, so its title is readable before the skip
-                // commits; the player's own follow carries both the rest of
-                // the way, and the preview fades in over the same span.
-                let progress = ((side.abs() - PULL_LOCK / px(1.)) / 82.).clamp(0., 1.);
-                let close = cover.size.width * (0.45 * progress) * -sign;
-                Some(
-                    div()
-                        .absolute()
-                        .left(left)
-                        .top(top)
-                        .opacity(progress)
-                        .layer_translate(gpui::point(close, Pixels::ZERO))
-                        .child(preview_card(&track, cover.size.width, cx))
-                        .into_any_element(),
-                )
-            });
+        {
+            Some(pull) => Some(pull.side < Pixels::ZERO),
+            None => self
+                .pull_side_settle
+                .as_ref()
+                .map(|settle| settle.forward()),
+        };
+        let side_preview = side_forward.and_then(|forward| {
+            let offset = pull_side / px(1.);
+            if offset == 0. {
+                return None;
+            }
+            let track = preview_track(&self.playback, forward, cx)?;
+            let cover = self.cover_bounds.get();
+            if cover.size.width <= Pixels::ZERO {
+                return None;
+            }
+            let origin = self.root_origin.get();
+            let sign = match forward {
+                true => 1.,
+                false => -1.,
+            };
+            let left = cover.left() - origin.x
+                + (cover.size.width + theme.metrics.pad * 2.) * sign
+                + pull_side;
+            let top = cover.top() - origin.y;
+            Some(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .opacity(preview_opacity(offset))
+                    .child(preview_card(&track, cover.size.width, cx))
+                    .into_any_element(),
+            )
+        });
         let split = !narrow && self.panel.is_some();
         self.watch(window, cx);
         // The zone along the bottom is gone from `Room::Wide` up and never says the pointer left.
@@ -2618,16 +2692,11 @@ impl Render for FullscreenView {
                 |this| this.px_5(),
             )
             .pb(foot)
-            // Sideways, the player follows part of the way and fades a
-            // little, so the swipe shows before it skips, with the next
-            // track peeking in beside the cover. Paint only: layout and
-            // hitboxes stand where they were. Pulled down, the shell scrub
-            // the root draws by is the follow instead.
-            .when(pull_side != Pixels::ZERO, |this| {
-                let side_faded = (pull_side.abs() / PULL_FADE).clamp(0., 1.);
-                this.layer_translate(gpui::point(pull_side * PULL_FOLLOW, Pixels::ZERO))
-                    .opacity(1. - 0.15 * side_faded)
-            })
+            // Sideways, only the cover and title page travels, one to one
+            // with the finger, with the preview page beside it; the head,
+            // bar and controls stand where they are, as a phone player's
+            // do. Pulled down, the shell scrub the root draws by is the
+            // follow instead.
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 // The release of a pull clicks here too; two pulls in a row are not a
                 // double click asking for the window's fullscreen.
@@ -2722,6 +2791,12 @@ impl Render for FullscreenView {
                         .min_w_0()
                         .when_else(split, |this| this.flex_1().h_full(), |this| this.w_full())
                         .top(shift)
+                        // The playing page of a sideways swipe: cover and
+                        // title travel together, paint only, so layout and
+                        // hitboxes stand where they were.
+                        .when(pull_side != Pixels::ZERO, |this| {
+                            this.layer_translate(gpui::point(pull_side, Pixels::ZERO))
+                        })
                         // A split column carries the pill in its dock, and its cover
                         // holds still while the panel beside it enters.
                         .when(!split, |this| this.entering(switching))

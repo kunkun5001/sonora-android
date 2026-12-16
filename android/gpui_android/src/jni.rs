@@ -432,12 +432,17 @@ pub extern "C" fn Java_dev_sonora_android_MainActivity_nativeOnConfigurationChan
     _raw_env: *mut JNIEnv,
     _class: jobject,
     density: jfloat,
-    night: jboolean,
+    night: jint,
     refresh: jfloat,
 ) {
     let density = density as f32;
     let refresh = refresh as f32;
-    let night = night != 0;
+    // 2 for night, 1 for day, anything else where the system does not say.
+    let night = match night {
+        2 => Some(true),
+        1 => Some(false),
+        _ => None,
+    };
 
     with_platform(|platform| {
         platform.update_display_metrics(density, refresh);

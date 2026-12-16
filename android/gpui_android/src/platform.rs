@@ -69,7 +69,10 @@ pub struct AndroidPlatform {
     /// Behind a `RefCell` because GPUI hands out cloned displays and JNI updates the metrics
     /// from the UI thread without owning the platform.
     main_display: RefCell<AndroidDisplay>,
-    night_mode: Cell<bool>,
+    /// The system's night mode, seeded from `Configuration.uiMode` at
+    /// startup and refreshed on configuration change. `None` where the
+    /// system does not say, as Horizon OS may leave it undefined.
+    night_mode: Cell<Option<bool>>,
     /// The single window. Android apps are one Activity with one surface; a second window
     /// would be a second Activity, which multi-window mode would need (deferred).
     window: RefCell<Option<gpui::AnyWindowHandle>>,
@@ -88,7 +91,7 @@ impl AndroidPlatform {
             executors,
             text_system: Arc::new(AndroidTextSystem::new()),
             main_display: RefCell::new(AndroidDisplay::new()?),
-            night_mode: Cell::new(false),
+            night_mode: Cell::new(crate::java::night_mode()),
             window: Default::default(),
             quit_callbacks: Default::default(),
             lifecycle_callbacks: Default::default(),
@@ -138,8 +141,8 @@ impl AndroidPlatform {
             .set_size_px(width_px, height_px)
     }
 
-    /// Store the night-mode flag from `onConfigurationChanged`.
-    pub fn update_night_mode(&self, night: bool) {
+    /// Store the night mode from `onConfigurationChanged`.
+    pub fn update_night_mode(&self, night: Option<bool>) {
         self.night_mode.set(night);
     }
 }
@@ -252,11 +255,14 @@ impl Platform for AndroidPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        // Seeded by JNI from `Configuration.uiMode & UI_MODE_NIGHT_MASK`.
-        if self.night_mode.get() {
-            WindowAppearance::Dark
-        } else {
-            WindowAppearance::Light
+        // Seeded from `Configuration.uiMode & UI_MODE_NIGHT_MASK` at
+        // startup and refreshed on configuration change. Where the system
+        // does not say — Horizon OS may leave it undefined — dark stands,
+        // the Quest shell's own look and Sonora's default, rather than
+        // forcing the light theme on a device with no light mode to pick.
+        match self.night_mode.get() {
+            Some(false) => WindowAppearance::Light,
+            Some(true) | None => WindowAppearance::Dark,
         }
     }
 

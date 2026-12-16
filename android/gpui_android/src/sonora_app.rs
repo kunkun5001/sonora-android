@@ -223,8 +223,17 @@ pub fn run() {
         icons::set(&pack);
         ui::motion::apply(stillness, pace, cx);
         ui::refresh_primary_paste(cx);
-        let reported = Some(ui::ThemeKind::reported(cx));
-        ui::ThemeKind::assume(reported.unwrap_or(remembered));
+        // The platform seeds the device's own night mode before GPUI
+        // starts, so the system theme resolves from it at launch, and a
+        // later change arrives through the window's appearance observer.
+        let reported = ui::ThemeKind::reported(cx);
+        ui::ThemeKind::assume(reported);
+        if reported != remembered {
+            Sonora::global(cx)
+                .settings
+                .clone()
+                .update(cx, |settings, cx| settings.set_system_theme(reported, cx));
+        }
         ui::Theme::init(look, &overrides, cx);
 
         let session = Sonora::global(cx).session.clone();

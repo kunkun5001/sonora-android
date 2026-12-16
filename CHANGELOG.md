@@ -32,11 +32,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A portrait sheet's submenus open as a page inside the sheet, with a back row.
 - Right-click and long-press menus rise as a bottom sheet in portrait.
 - The portrait mini player's heart and play button stand together at its
-  right end.
+  right end, a step larger than the bar's.
 
 ### Fixed
 
-- The sideways swipe preview lines up with the playing track and reads before it skips.
+- The sideways swipe preview travels beside the playing track like a
+  carousel page, never over it.
 - Swiping the portrait mini player up works with a finger, not just a mouse.
 - Android no longer crashes on a slow start while something is playing.
 - Android no longer stops a few times right after an update.
@@ -51,6 +52,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The portrait mini player answers a swipe anywhere on its row and springs back
   when let go short, instead of firing mid-drag.
 - Scrubbing the portrait player no longer jumps or trails the finger on release.
+- Android's system theme follows the device's dark or light mode.
 
 ## [0.54.0] - 2026-12-15
 

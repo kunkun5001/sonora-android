@@ -66,6 +66,42 @@ pub fn cache_dir() -> Option<String> {
     bridge_string("cacheDir")
 }
 
+/// The system's night mode at startup, from `Configuration.uiMode`:
+/// `Some(true)` for night, `Some(false)` for day, and `None` when the
+/// system does not say, as Horizon OS may leave it undefined. Seeded into
+/// the platform before GPUI starts, so a system theme resolves from the
+/// device's own setting rather than a default.
+pub fn night_mode() -> Option<bool> {
+    match bridge_int("nightMode")? {
+        2 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+fn bridge_int(method: &str) -> Option<i32> {
+    let vm = VM.get()?;
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let bridge = bridge.as_ref()?;
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => vm.attach_current_thread_as_daemon().ok()?,
+    };
+    let value = match env.call_method(bridge.as_obj(), method, "()I", &[]) {
+        Ok(value) => value,
+        Err(error) => {
+            log::warn!("SonoraBridge.{method} failed: {error}");
+            return None;
+        }
+    };
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+        return None;
+    }
+    value.i().ok()
+}
+
 fn bridge_string(method: &str) -> Option<String> {
     let vm = VM.get()?;
     let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());

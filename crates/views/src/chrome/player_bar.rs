@@ -38,7 +38,7 @@ use crate::shared::shell_swap::{
     COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
     ShellDrag, ShellScrub, ShellSwap,
 };
-use crate::shared::track_preview::preview_track;
+use crate::shared::track_preview::{SideSettle, preview_opacity, preview_track};
 use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume, volume_slider};
 
@@ -128,10 +128,6 @@ const SWIPE_SIDE_FLICK: Pixels = px(20.);
 /// long press that opens the track menu instead.
 const SWIPE_TAP_SLOP: Pixels = px(LOCK_SLOP);
 const SWIPE_LONG_PRESS: Duration = Duration::from_millis(500);
-/// How much of a sideways swipe's travel the block itself shows while the
-/// swipe is under way. An upward swipe shows through the shell scrub
-/// instead: the player itself opens under the finger.
-const SWIPE_FOLLOW: f32 = 0.5;
 /// How long after a swipe opens the player its release click is kept from
 /// counting as a tap on the mini player, which would fold it straight back.
 const SWIPE_CLICK_GUARD: Duration = Duration::from_millis(500);
@@ -211,12 +207,15 @@ pub(crate) struct PlayerBar {
     /// Whether the pointer rests on the bar, which holds a floating island where it stands.
     held: bool,
     /// A swipe on the portrait mini player under way, when one last ended, so
-    /// its release click does not fold the player back, and the spring that
-    /// carries the cover and title block back to its place once a swipe that
-    /// did not open the player is let go.
+    /// its release click does not fold the player back, and the settle that
+    /// carries the cover and title page and the preview page beside it home
+    /// or on to the preview's place once a sideways swipe is let go.
     mini_swipe: Option<MiniSwipe>,
     mini_swiped: Option<Instant>,
-    mini_back: Option<(Sprung, Sprung)>,
+    mini_side_settle: Option<SideSettle>,
+    /// How far beside its place the cover and title page stands this frame,
+    /// stepped once in render so the page and its preview move together.
+    mini_side_at: Pixels,
     /// An upward swipe let go short of opening, springing the scrubbed
     /// player shut again from where the finger left it.
     mini_scrub_back: Option<Sprung>,
@@ -303,7 +302,8 @@ impl PlayerBar {
             held: false,
             mini_swipe: None,
             mini_swiped: None,
-            mini_back: None,
+            mini_side_settle: None,
+            mini_side_at: Pixels::ZERO,
             mini_scrub_back: None,
             mini_bounds: Rc::default(),
             heart_bounds: Rc::default(),
@@ -321,7 +321,7 @@ impl PlayerBar {
         position: Point<Pixels>,
         touch: bool,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) -> bool {
         if !super::portrait(window) {
             return false;
@@ -364,7 +364,9 @@ impl PlayerBar {
         if on_button(self.heart_bounds.get()) || on_button(self.transport_bounds.get()) {
             return false;
         }
-        self.mini_back = None;
+        // A new swipe over a committed one still travelling makes that
+        // skip at once, so the pages start from the track it landed on.
+        self.flush_side_settle(cx);
         self.mini_swipe = Some(MiniSwipe {
             origin: position,
             began: Instant::now(),
@@ -376,16 +378,17 @@ impl PlayerBar {
         true
     }
 
-    /// How far the cover and title block stands from its place for a swipe
-    /// offset: part of the way along the locked axis, counted from where the
-    /// axis locked so the block does not jump as it starts to follow.
+    /// How far the cover and title page stands from its place for a swipe
+    /// offset: one to one with the finger along the locked axis, counted
+    /// from where the axis locked so the page does not jump as it starts
+    /// to follow, the preview page beside it keeping its spacing.
     fn mini_follow(swipe: &MiniSwipe) -> Point<Pixels> {
         let past = |travel: Pixels| {
             let sign = match travel < Pixels::ZERO {
                 true => -1.,
                 false => 1.,
             };
-            px((travel.abs() - SWIPE_TAP_SLOP).max(Pixels::ZERO) / px(1.) * sign) * SWIPE_FOLLOW
+            px((travel.abs() - SWIPE_TAP_SLOP).max(Pixels::ZERO) / px(1.) * sign)
         };
         match swipe.axis {
             Some(MiniAxis::Side) => gpui::point(past(swipe.offset.x), Pixels::ZERO),
@@ -401,6 +404,89 @@ impl PlayerBar {
     /// by the slop the moment the swipe locks.
     fn scrub_openness(travel: Pixels) -> f32 {
         ((travel / px(1.) - LOCK_SLOP).max(0.) / SCRUB_SPAN).clamp(0., 1.)
+    }
+
+    /// How far apart the playing page and the preview page beside it stand
+    /// in the mini player's slot: the slot's own width and the gap between
+    /// pages, so the two never overlap however far the swipe travels. The
+    /// slot is the row less its padding, the gap and the heart and play
+    /// cluster at its end, measured where the heart last drew.
+    fn mini_pitch(&self, window: &Window, cx: &App) -> f32 {
+        let rem = window.rem_size();
+        let row = self.mini_bounds.get();
+        let heart = self.heart_bounds.get();
+        let slot = match row.size.width > Pixels::ZERO && heart.size.width > Pixels::ZERO {
+            true => heart.left() - rem * 0.5 - (row.left() + rem * 0.75),
+            // Nothing measured yet: the cluster stands 80 pixels wide, the
+            // heart's and play button's touch areas and the gap between.
+            false => window.viewport_size().width - rem * 2. - px(80.),
+        };
+        ((slot + cx.theme().metrics.pad * 2.) / px(1.)).max(0.)
+    }
+
+    /// Skips the way a committed sideways swipe said: forward to the next
+    /// track, back to the one before it, never a restart.
+    fn skip_side(&self, forward: bool, cx: &mut App) {
+        self.playback.update(cx, |playback, cx| match forward {
+            true => playback.next(cx),
+            false => playback.previous_track(cx),
+        });
+    }
+
+    /// Makes the skip a committed sideways swipe still travelling owes,
+    /// at once, and drops its settle. A swipe let go short owes nothing.
+    fn flush_side_settle(&mut self, cx: &mut App) {
+        if let Some(settle) = self.mini_side_settle.take()
+            && let Some(forward) = settle.owed_skip(&self.playback, cx)
+        {
+            self.skip_side(forward, cx);
+        }
+        self.mini_side_at = Pixels::ZERO;
+    }
+
+    /// Steps the sideways pages for this frame and answers how far beside
+    /// its place the playing page stands: following the finger while a
+    /// swipe is under way, settling with the preview page beside it once
+    /// let go. A committed swipe makes its skip as the preview lands in
+    /// the playing page's place, so the change moves nothing on screen.
+    fn mini_side_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pixels {
+        let at = match self.mini_swipe.as_ref() {
+            Some(swipe) => Self::mini_follow(swipe).x,
+            None => match self.mini_side_settle.as_mut() {
+                Some(settle) => {
+                    let landed = settle.step(window, cx);
+                    let at = settle.offset();
+                    match (landed, settle.committed()) {
+                        // The preview stands in the playing page's place;
+                        // the skip lands next frame, off the render path,
+                        // and the new page stands where the preview did.
+                        (true, true) => {
+                            self.schedule_side_flush(window, cx);
+                            px(at)
+                        }
+                        (true, false) => {
+                            self.mini_side_settle = None;
+                            Pixels::ZERO
+                        }
+                        (false, _) => px(at),
+                    }
+                }
+                None => Pixels::ZERO,
+            },
+        };
+        self.mini_side_at = at;
+        at
+    }
+
+    /// Hands a committed swipe's owed skip to the next frame, once, for
+    /// the paths that notice it while the bar draws.
+    fn schedule_side_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settle) = self.mini_side_settle.as_mut() else {
+            return;
+        };
+        if settle.mark_scheduled() {
+            cx.on_next_frame(window, |this, _, cx| this.flush_side_settle(cx));
+        }
     }
 
     /// Follows a swipe: the first clear direction locks it, up or sideways,
@@ -475,18 +561,38 @@ impl PlayerBar {
         // every call and handover below reads this one measure.
         let velocity = swipe.finger.release();
         let follow = Self::mini_follow(&swipe);
-        let spring_back = |this: &mut Self| {
-            if follow != Point::default() {
-                // The block springs back at the speed the finger was
-                // carrying it, the follow share of the finger's own, so
-                // letting go does not stop it dead for a frame.
-                let mut back_x = Sprung::at(follow.x / px(1.));
-                back_x.set_velocity(velocity.x * 1000. * SWIPE_FOLLOW);
-                // Sideways is the only follow there is, so the block
-                // springs back along that axis alone.
-                let back_y = Sprung::at(follow.y / px(1.));
-                this.mini_back = Some((back_x, back_y));
+        // The two pages settle together at the speed the finger was
+        // carrying them, so letting go does not stop them dead for a
+        // frame: back home when the swipe fell short, or on to the
+        // preview page's place when it committed, where the skip itself
+        // lands. With no slot measured there is no page to travel to, so
+        // a committed swipe skips at once.
+        let settle_side = |this: &mut Self, committed: bool, cx: &mut App| {
+            if follow == Point::default() {
+                return;
             }
+            let dx = swipe.offset.x / px(1.);
+            let pitch = this.mini_pitch(window, cx);
+            let (target, skip) = match (committed, pitch > 0.) {
+                (true, true) => (dx.signum() * pitch, Some(dx < 0.)),
+                (true, false) => {
+                    this.skip_side(dx < 0., cx);
+                    (0., None)
+                }
+                (false, _) => (0., None),
+            };
+            let from = this
+                .playback
+                .read(cx)
+                .shown_track(cx)
+                .and_then(|track| track.id);
+            this.mini_side_settle = Some(SideSettle::new(
+                follow.x / px(1.),
+                velocity.x * 1000.,
+                target,
+                skip,
+                from,
+            ));
         };
         if cancelled {
             // A scrub cut short springs the player shut from where the
@@ -498,7 +604,8 @@ impl PlayerBar {
                     back.set_velocity(-velocity.y * 1000. / SCRUB_SPAN);
                     self.mini_scrub_back = Some(back);
                 }
-                _ => spring_back(self),
+                Some(MiniAxis::Side) => settle_side(self, false, cx),
+                None => {}
             }
             return true;
         }
@@ -542,15 +649,8 @@ impl PlayerBar {
                     || (dx.abs() >= SWIPE_SIDE_FLICK
                         && velocity.x.abs() > SIDE_FLICK_SPEED
                         && (velocity.x < 0.) == (dx < Pixels::ZERO));
-                if flung {
-                    // Left is the next track; right is the one before it.
-                    self.playback
-                        .update(cx, |playback, cx| match dx < Pixels::ZERO {
-                            true => playback.next(cx),
-                            false => playback.previous_track(cx),
-                        });
-                }
-                spring_back(self);
+                // Left is the next track; right is the one before it.
+                settle_side(self, flung, cx);
             }
             None => match (touch, wandered) {
                 (true, false) if swipe.began.elapsed() >= SWIPE_LONG_PRESS => {
@@ -559,53 +659,52 @@ impl PlayerBar {
                 (true, false) => {
                     window.dispatch_action(Box::new(ToggleFullscreen), cx);
                 }
-                _ => spring_back(self),
+                _ => {}
             },
         }
         true
     }
 
-    /// The track a sideways swipe is about to skip to, peeking in from the
-    /// side it will come from while the finger is still down. It stands in
-    /// the cover and title block's own slot — same cover, same lines, clear
-    /// of the heart and play button — and slides in with the block's own
-    /// follow, closing the rest of the slot as the swipe progresses, so it
-    /// reads as the next page arriving rather than a card clipped at the
-    /// row's end under the buttons. No preview where the queue cannot say
-    /// what is that way.
-    fn mini_preview(&self, window: &Window, cx: &App) -> Option<AnyElement> {
-        let swipe = self
-            .mini_swipe
-            .as_ref()
-            .filter(|swipe| swipe.axis == Some(MiniAxis::Side))?;
-        let dx = swipe.offset.x / px(1.);
-        if dx.abs() <= SWIPE_TAP_SLOP / px(1.) {
+    /// The track a sideways swipe is about to skip to, standing as the page
+    /// beside the playing one in the block's slot: the same cover and
+    /// lines, a slot's width and the page gap over, clear of the heart and
+    /// play button, which the slot's clip keeps it from sliding under. The
+    /// two pages move together one to one with the finger at that fixed
+    /// spacing, so neither cover nor title ever stands over the other; the
+    /// preview only fades in as it leaves the slot's edge. It stays
+    /// through the settle after the finger lifts, sliding back out on a
+    /// short swipe or into the playing page's place on a committed one.
+    /// No preview where the queue cannot say what is that way. `offset` is
+    /// where the playing page stands this frame, from `mini_side_step`.
+    fn mini_preview(&self, offset: Pixels, window: &Window, cx: &App) -> Option<AnyElement> {
+        if offset == Pixels::ZERO {
             return None;
         }
-        let track = preview_track(&self.playback, dx < 0., cx)?;
+        let forward = match self
+            .mini_swipe
+            .as_ref()
+            .filter(|swipe| swipe.axis == Some(MiniAxis::Side))
+        {
+            Some(swipe) => swipe.offset.x < Pixels::ZERO,
+            None => self.mini_side_settle.as_ref()?.forward(),
+        };
+        let track = preview_track(&self.playback, forward, cx)?;
         let theme = cx.theme();
-        let progress = ((dx.abs() - SWIPE_TAP_SLOP / px(1.)) / 64.).clamp(0., 1.);
         let cover = Self::cover(window, cx);
-        // Left is the next track, which peeks in from the right; right is
-        // the one before, from the left.
-        let from = match dx < 0. {
+        // Left is the next track, which stands to the right; right is the
+        // one before, to the left.
+        let from = match forward {
             true => 1.,
             false => -1.,
         };
-        // The slot the block fills: the row less its padding and the heart
-        // and play cluster at its end.
-        let cluster = theme.metrics.control * 2. + window.rem_size() * 1.5;
-        let slot = window.viewport_size().width - window.rem_size() * 0.75 - cluster;
-        let slide = Self::mini_follow(swipe).x + slot * (0.85 * (1. - progress)) * from;
+        let slide = offset + px(self.mini_pitch(window, cx) * from);
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
-                .pl_3()
-                .pr(cluster)
-                .opacity(progress)
+                .opacity(preview_opacity(offset / px(1.)))
                 .layer_translate(gpui::point(slide, Pixels::ZERO))
                 .child(
                     div()
@@ -620,6 +719,7 @@ impl PlayerBar {
                                 .flex()
                                 .flex_1()
                                 .flex_col()
+                                .gap_1p5()
                                 .min_w_0()
                                 .child(
                                     div()
@@ -890,24 +990,11 @@ impl PlayerBar {
                 false => ShellScrub::publish(openness, back.velocity(), cx),
             }
         }
-        let swipe_follow = match self.mini_swipe.as_ref() {
-            Some(swipe) => Self::mini_follow(swipe),
-            None => match self.mini_back.as_mut() {
-                Some((back_x, back_y)) if portrait => {
-                    let x = back_x.follow(0., Springs::RESPONSIVE, 0.1, window, cx);
-                    let y = back_y.follow(0., Springs::RESPONSIVE, 0.1, window, cx);
-                    if x.abs() <= 0.1 && y.abs() <= 0.1 {
-                        self.mini_back = None;
-                        Point::default()
-                    } else {
-                        gpui::point(px(x), px(y))
-                    }
-                }
-                _ => {
-                    self.mini_back = None;
-                    Point::default()
-                }
-            },
+        // Stepped once in the portrait row's render, so this page and the
+        // preview page beside it move by the same offset this frame.
+        let swipe_follow = match portrait {
+            true => gpui::point(self.mini_side_at, Pixels::ZERO),
+            false => Point::default(),
         };
         div()
             .id("now-playing")
@@ -923,17 +1010,10 @@ impl PlayerBar {
             // the tracker below follows. The heart stops its own click from
             // reaching here, and the transport and seek bar stand outside.
             .when(portrait, |this| {
-                // Sideways, the preview page slides into this block's slot;
-                // the block gives way as it arrives instead of the two
-                // titles standing over each other.
-                let side = self
-                    .mini_swipe
-                    .as_ref()
-                    .filter(|swipe| swipe.axis == Some(MiniAxis::Side))
-                    .map(|swipe| ((swipe.offset.x.abs() - SWIPE_TAP_SLOP) / px(64.)).clamp(0., 1.))
-                    .unwrap_or(0.);
+                // Sideways, this page and the preview page beside it travel
+                // together at a fixed spacing, clipped to the slot, so the
+                // two covers and titles never stand over each other.
                 this.relative()
-                    .opacity(1. - 0.6 * side)
                     .when(swipe_follow != Point::default(), |this| {
                         this.layer_translate(swipe_follow)
                     })
@@ -945,6 +1025,9 @@ impl PlayerBar {
                             .mini_swiped
                             .is_some_and(|at| at.elapsed() < SWIPE_CLICK_GUARD);
                         if !swiped {
+                            // A committed swipe still travelling owes its
+                            // skip before the player opens over it.
+                            this.flush_side_settle(cx);
                             window.dispatch_action(Box::new(ToggleFullscreen), cx);
                         }
                     }))
@@ -1778,7 +1861,8 @@ impl Render for PlayerBar {
                 let heart = self.heart_bounds.clone();
                 let transport = self.transport_bounds.clone();
                 let shown = self.playback.read(cx).shown_track(cx);
-                let preview = self.mini_preview(window, cx);
+                let side_at = self.mini_side_step(window, cx);
+                let preview = self.mini_preview(side_at, window, cx);
                 base.relative()
                     .items_center()
                     .gap_2()
@@ -1795,8 +1879,21 @@ impl Render for PlayerBar {
                             .absolute()
                             .inset_0(),
                     )
-                    .child(self.now_playing(Self::shows_track(window), window, cx))
-                    .children(preview)
+                    // The playing page and the preview page beside it,
+                    // clipped to the slot they travel in, so neither slides
+                    // under the heart and play button at the row's end.
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(self.now_playing(Self::shows_track(window), window, cx))
+                            .children(preview),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1808,7 +1905,9 @@ impl Render for PlayerBar {
                                     .relative()
                                     .flex()
                                     .items_center()
-                                    .child(LikeButton::new(shown.as_ref(), &self.playback, cx))
+                                    .child(
+                                        LikeButton::new(shown.as_ref(), &self.playback, cx).mini(),
+                                    )
                                     .child(
                                         canvas(move |at, _, _| heart.set(at), |_, _, _, _| {})
                                             .absolute()

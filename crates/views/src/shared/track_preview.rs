@@ -2,9 +2,107 @@
 //! the finger is still down, the way a phone player previews the next song.
 
 use gpui::prelude::*;
-use gpui::{App, Entity, Pixels, SharedString, div};
+use gpui::{App, Entity, Pixels, SharedString, Window, div};
 use state::{Playback, QueuePosition, Repeat};
-use ui::{ActiveTheme as _, Artwork};
+use ui::{ActiveTheme as _, Artwork, Springs, Sprung};
+
+/// How far a sideways swipe travels before the preview page beside the
+/// playing one stands fully opaque. The page itself never closes the gap
+/// to the playing page: both move together at a fixed spacing, the way a
+/// carousel's pages do, and the fade only softens the page appearing at
+/// the screen's edge when the swipe locks, and leaving when it springs
+/// back home.
+pub(crate) const PREVIEW_FADE: f32 = 24.;
+
+/// How opaque the preview page stands at a swipe offset of `offset`
+/// pixels from the playing page's place.
+pub(crate) fn preview_opacity(offset: f32) -> f32 {
+    (offset.abs() / PREVIEW_FADE).clamp(0., 1.)
+}
+
+/// A sideways swipe let go, settling the two pages where they belong: back
+/// to the playing page's place when the swipe fell short, or on to the
+/// preview page's place when it committed, so the skip itself lands only
+/// once the preview stands where the playing page stood and nothing jumps
+/// at the change. The spring starts at the finger's own speed.
+pub(crate) struct SideSettle {
+    spring: Sprung,
+    /// Where the pages are headed: zero for a swipe let go short, a page's
+    /// pitch toward the preview for one that committed.
+    target: f32,
+    /// Which way the committed skip goes, `None` for a swipe let go short.
+    skip: Option<bool>,
+    /// The track playing when the swipe committed, so a skip whose page
+    /// was still travelling while the track changed some other way does
+    /// not then skip again from the new track.
+    from: Option<music::TrackId>,
+    /// Whether the landing skip has already been handed to the next
+    /// frame, so render does not hand it over twice.
+    scheduled: bool,
+}
+
+impl SideSettle {
+    /// A settle starting at `offset` pixels, moving at `velocity` pixels a
+    /// second, headed for `target`.
+    pub(crate) fn new(
+        offset: f32,
+        velocity: f32,
+        target: f32,
+        skip: Option<bool>,
+        from: Option<music::TrackId>,
+    ) -> Self {
+        let mut spring = Sprung::at(offset);
+        spring.set_velocity(velocity);
+        Self {
+            spring,
+            target,
+            skip,
+            from,
+            scheduled: false,
+        }
+    }
+
+    /// How far beside its place the playing page stands now.
+    pub(crate) fn offset(&self) -> f32 {
+        self.spring.position()
+    }
+
+    /// Whether the preview page is the next track, standing to the right.
+    /// A swipe let go short keeps the side it was heading for.
+    pub(crate) fn forward(&self) -> bool {
+        self.skip.unwrap_or_else(|| self.offset() < 0.)
+    }
+
+    /// Whether this settle committed to a skip, rather than falling short.
+    pub(crate) fn committed(&self) -> bool {
+        self.skip.is_some()
+    }
+
+    /// Marks the landing skip as handed to the next frame, answering
+    /// whether this call was the one to hand it over. The skip waits a
+    /// frame because the settle lands while the player draws, and the
+    /// preview page standing in the playing page's place covers the wait.
+    pub(crate) fn mark_scheduled(&mut self) -> bool {
+        !std::mem::replace(&mut self.scheduled, true)
+    }
+
+    /// Steps the pages toward their place and answers whether they have
+    /// landed, within half a pixel, where the caller makes the skip a
+    /// committed swipe owes and drops the settle.
+    pub(crate) fn step(&mut self, window: &Window, cx: &App) -> bool {
+        self.spring
+            .follow(self.target, Springs::RESPONSIVE, 0.5, window, cx)
+            == self.target
+    }
+
+    /// The skip this settle owes once it lands, if the track it committed
+    /// from is still the one playing.
+    pub(crate) fn owed_skip(&self, playback: &Entity<Playback>, cx: &App) -> Option<bool> {
+        let forward = self.skip?;
+        let shown = playback.read(cx).shown_track(cx).and_then(|track| track.id);
+        (shown == self.from).then_some(forward)
+    }
+}
 
 /// The track skipping `forward` from the shown one lands on, as far as the
 /// shown queue can say: the first playable track still to come, or the last
