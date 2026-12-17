@@ -22,6 +22,10 @@ and packages the executable plus `Info.plist` as `Payload/Sonora.app` inside
 `sonora-unsigned.ipa`. No Xcode project is involved; the Rust binary is the
 app executable, the same shape as upstream GPUI's iOS example.
 
+Note: GitHub's hosted macOS arm64 runners are capacity-constrained and a
+queued job can be cancelled before any step runs; re-triggering the
+workflow (or pushing again) is the remedy, not a code change.
+
 Spike scope: launch and portrait UI. Not yet wired: AVAudioSession and
 background playback, lock-screen controls, WebView sign-in (system browser
 for now; the OAuth loopback redirect across the Safari round-trip is
