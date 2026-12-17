@@ -117,6 +117,7 @@ object SonoraMedia {
         }
         updateSession()
         publish()
+        context?.let { SonoraOverlay.onTrack(it, this.title, this.artist, artwork, stopped) }
     }
 
     /** Playback moved. `stopped` means there is no track to show at all. */
@@ -126,6 +127,7 @@ object SonoraMedia {
         this.positionMs = positionMs.coerceAtLeast(0)
         updateSession()
         publish()
+        context?.let { SonoraOverlay.onPlayback(it, stopped) }
     }
 
     /**

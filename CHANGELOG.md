@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - On Quest, the window transparency setting can show the room behind Sonora.
+- On Quest, a display-only now-playing pill can float over other apps, widening
+  briefly when the track changes (needs the overlay app-op granted over adb).
 - Android offers SoundCloud, Jellyfin and Plex alongside the other services.
 - Pull the portrait player's cover down to fold it into the mini player; it shrinks
   toward the mini player under the finger as it goes.
