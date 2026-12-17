@@ -64,7 +64,7 @@ impl log::Log for CaptureLogger {
             }
             lines.push_back(line.clone());
         }
-        if let Some(file) = log_file() {
+        if let Some(mut file) = log_file() {
             let _ = writeln!(file, "{line}");
         }
     }
