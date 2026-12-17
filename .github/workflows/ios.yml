@@ -1,0 +1,118 @@
+name: iOS IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-port]
+
+permissions:
+  contents: read
+
+env:
+  GPUI_REPO: https://github.com/sonorahq/gpui.git
+  GPUI_REF: 469cee3ae1d5b6156f77a36ec01c3a60b94b6997
+  RUST_TOOLCHAIN: 1.100.0
+  # Override gpui/rust-toolchain.toml (pins an older toolchain without the
+  # iOS target installed).
+  RUSTUP_TOOLCHAIN: 1.100.0
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      # This repo is the Sonora fork; check it out as the sonora-src sibling
+      # the injected crates expect, the same layout as the Android build.
+      - name: Check out this repository as sonora-src
+        uses: actions/checkout@v4
+        with:
+          path: sonora-src
+
+      - name: Clone GPUI fork
+        run: |
+          git clone "$GPUI_REPO" gpui
+          git -C gpui checkout "$GPUI_REF"
+
+      - name: Inject vendored iOS crates into gpui workspace
+        run: |
+          cp -r sonora-src/ios/gpui_platform_ios gpui/crates/gpui_platform_ios
+          cp -r sonora-src/ios/sonora_ios gpui/crates/sonora_ios
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("gpui/Cargo.toml")
+          s = p.read_text()
+          anchor = '    "crates/gpui",\n'
+          assert anchor in s
+          s = s.replace(
+              anchor,
+              anchor + '    "crates/gpui_platform_ios",\n    "crates/sonora_ios",\n',
+              1,
+          )
+          # The fork's workspace has no objc2-ui-kit entry; the vendored iOS
+          # backend needs one. Features mirror zed-industries/gpui at the
+          # vendored rev.
+          uikit = (
+              'objc2-ui-kit = { version = "=0.3.2", default-features = false, features = '
+              '["std", "block2", "objc2-quartz-core", "objc2-core-foundation", "NSText", '
+              '"UIApplication", "UICommand", "UICornerConfiguration", "UICornerRadius", '
+              '"UIEvent", "UIGeometry", "UIGestureRecognizer", "UIPanGestureRecognizer", '
+              '"UIScreenEdgePanGestureRecognizer", "UIInterface", "UIOpenURLContext", '
+              '"UIPasteboard", "UIResponder", "UIScene", "UISceneConfiguration", '
+              '"UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIScreen", '
+              '"UITextInput", "UITextInputTraits", "UITouch", "UITraitCollection", '
+              '"UIView", "UIViewController", "UIWindow", "UIWindowScene"] }\n'
+          )
+          assert "objc2-ui-kit" not in s
+          marker = 'objc2-uniform-type-identifiers'
+          assert marker in s
+          s = s.replace(marker, uikit + marker, 1)
+          s += '\n[patch."https://github.com/sonorahq/gpui"]\n'
+          s += 'gpui = { path = "crates/gpui" }\n'
+          s += 'gpui_platform = { path = "crates/gpui_platform" }\n'
+          p.write_text(s)
+          print("injected gpui_platform_ios + sonora_ios into gpui workspace")
+          PYEOF
+
+      - name: Install Rust toolchain
+        run: |
+          set -x
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-apple-ios
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+          xcodebuild -version
+
+      - name: Build Sonora for iOS (release)
+        working-directory: gpui
+        run: |
+          set -o pipefail
+          cargo build -p sonora_ios --target aarch64-apple-ios --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf Payload sonora-unsigned.ipa
+          mkdir -p Payload/Sonora.app
+          cp gpui/target/aarch64-apple-ios/release/sonora_ios Payload/Sonora.app/sonora_ios
+          chmod +x Payload/Sonora.app/sonora_ios
+          cp sonora-src/ios/app/Info.plist Payload/Sonora.app/Info.plist
+          zip -r sonora-unsigned.ipa Payload
+          ls -lh sonora-unsigned.ipa
+          unzip -l sonora-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-ios-unsigned-ipa
+          path: sonora-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build-logs
+          path: cargo-build.log
+          if-no-files-found: ignore
