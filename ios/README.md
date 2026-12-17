@@ -24,7 +24,8 @@ app executable, the same shape as upstream GPUI's iOS example.
 
 Note: GitHub's hosted macOS arm64 runners are capacity-constrained and a
 queued job can be cancelled before any step runs; re-triggering the
-workflow (or pushing again) is the remedy, not a code change.
+workflow (or pushing again) is the remedy, not a code change. Pinning
+`runs-on` to a fixed image label is the other reported workaround.
 
 Spike scope: launch and portrait UI. Not yet wired: AVAudioSession and
 background playback, lock-screen controls, WebView sign-in (system browser
