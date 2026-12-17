@@ -268,33 +268,30 @@ object SonoraOverlay {
         }
 
         val manager = context.getSystemService(WindowManager::class.java)
-        Log.i(
-            TAG,
+        logDiagnostic {
             "overlay pill adding: serviceDisplay=${displayIdOf(serviceContext)} " +
                 "hostDisplay=${displayIdOf(context)} density=$density " +
                 "width=${layout.width} height=${layout.height} " +
                 "gravity=${layout.gravity} x=${layout.x} y=${layout.y} " +
-                "flags=${layout.flags} type=${layout.type} alpha=${layout.alpha}",
-        )
+                "flags=${layout.flags} type=${layout.type} alpha=${layout.alpha}"
+        }
         try {
             manager.addView(pill, layout)
         } catch (error: Exception) {
             Log.w(TAG, "cannot add the overlay pill", error)
             return
         }
-        Log.i(
-            TAG,
+        logDiagnostic {
             "overlay pill added: token=${pill.windowToken} " +
                 "attached=${pill.isAttachedToWindow} visibility=${pill.visibility} " +
-                "size=${pill.width}x${pill.height}",
-        )
+                "size=${pill.width}x${pill.height}"
+        }
         pill.post {
-            Log.i(
-                TAG,
+            logDiagnostic {
                 "overlay pill post: token=${pill.windowToken} " +
                     "attached=${pill.isAttachedToWindow} visibility=${pill.visibility} " +
-                    "size=${pill.width}x${pill.height} shown=${pill.isShown}",
-            )
+                    "size=${pill.width}x${pill.height} shown=${pill.isShown}"
+            }
         }
         windowManager = manager
         root = pill
@@ -321,7 +318,7 @@ object SonoraOverlay {
             Log.i(TAG, "no default display; using service context for the pill")
             return context
         }
-        Log.i(TAG, "default display id=${display.displayId} name=${display.name}")
+        logDiagnostic { "default display id=${display.displayId} name=${display.name}" }
         return try {
             context.createDisplayContext(display)
         } catch (error: Exception) {
@@ -330,15 +327,34 @@ object SonoraOverlay {
         }
     }
 
-    /** The display [context] is bound to, or -1 when it has none. */
+    /**
+     * The display [context] is bound to, or -1 when it has none. A service
+     * context is not associated with a display, and asking it for one
+     * throws [UnsupportedOperationException] on device, so this never
+     * propagates: diagnostics must not crash playback.
+     */
     private fun displayIdOf(context: Context): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            context.display?.displayId ?: -1
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(WindowManager::class.java)
-                ?.defaultDisplay?.displayId ?: -1
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display?.displayId ?: -1
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(WindowManager::class.java)
+                    ?.defaultDisplay?.displayId ?: -1
+            }
+        } catch (error: Exception) {
+            Log.i(TAG, "context has no display (${error.javaClass.simpleName}); logging -1")
+            -1
         }
+
+    /** Diagnostic logging that can never take the app down with it. */
+    private fun logDiagnostic(message: () -> String) {
+        try {
+            Log.i(TAG, message())
+        } catch (error: Exception) {
+            Log.w(TAG, "diagnostic log failed", error)
+        }
+    }
 
     private const val PILL_WIDTH_DP = 340
 }
