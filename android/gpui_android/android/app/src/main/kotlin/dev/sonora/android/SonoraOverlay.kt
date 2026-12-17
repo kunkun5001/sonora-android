@@ -1,6 +1,5 @@
 package dev.sonora.android
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -16,21 +15,23 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
  * A display-only now-playing pill floating over other apps, Dynamic Island style:
- * a small cover-only capsule at the top center that widens to show the title and
- * artist for a few seconds when the track changes, then shrinks back.
+ * it appears at the top center showing the cover, title and artist for a few
+ * seconds when the track changes, then removes itself.
  *
- * This is a spike for one question: does a `TYPE_APPLICATION_OVERLAY` window show
- * while Virtual Desktop or an immersive app owns the Quest display, and does the
- * top-center placement sit well in the field of view? It takes no input
- * ([WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE]), so it can never steal a
- * laser click from whatever is underneath.
+ * It must never stay up. Horizon OS has a single input focus, and on device a
+ * persistent `TYPE_APPLICATION_OVERLAY` window took that focus away from the
+ * immersive app underneath even with FLAG_NOT_FOCUSABLE and FLAG_NOT_TOUCHABLE
+ * set: the app kept rendering but no controller input reached it, and ordinary
+ * panels disappeared. So the window exists only briefly around a track change
+ * and always removes itself on a timer, which bounds any focus loss to those
+ * few seconds and guarantees recovery without adb. The first track described
+ * after process start never shows it, so launching Sonora cannot pop it up.
  *
  * Quest only for now. The same pill is meant to be reusable on a phone (shown
  * briefly on track change over the status area), but the phone behavior is a
@@ -40,25 +41,21 @@ import android.widget.TextView
  * this quietly does nothing.
  *
  * State arrives from [SonoraMedia], which already holds the title, artist, cover
- * and playback state Rust publishes for the notification. The pill shows whenever
- * a track exists, including over Sonora's own panel: for the spike, seeing it at
- * all matters more than hiding it from ourselves.
+ * and playback state Rust publishes for the notification.
  */
 object SonoraOverlay {
     private const val TAG = "SonoraOverlay"
 
-    /** How long the pill stays widened after a track change. */
-    private const val EXPANDED_MS = 4_500L
+    /** How long the pill stays up after a track change before removing itself. */
+    private const val SHOW_MS = 4_500L
 
     private val handler = Handler(Looper.getMainLooper())
 
     private var windowManager: WindowManager? = null
     private var root: LinearLayout? = null
-    private var params: WindowManager.LayoutParams? = null
     private var coverView: ImageView? = null
     private var titleView: TextView? = null
     private var artistView: TextView? = null
-    private var animator: ValueAnimator? = null
     private var loggedNoPermission = false
 
     private var trackKey: String? = null
@@ -67,7 +64,10 @@ object SonoraOverlay {
     private var artwork: Bitmap? = null
     private var hasTrack = false
 
-    private val collapse = Runnable { setExpanded(false) }
+    /** The first track after process start is the state sync, not a change. */
+    private var seenFirstTrack = false
+
+    private val autoHide = Runnable { hide() }
 
     /** The track on show changed (or was re-described). Called from [SonoraMedia]. */
     fun onTrack(
@@ -85,8 +85,16 @@ object SonoraOverlay {
             this.artist = artist
             this.artwork = artwork
             hasTrack = key != null
-            refresh(context.applicationContext)
-            if (changed && hasTrack) expandBriefly()
+            if (!hasTrack) {
+                hide()
+            } else if (changed && seenFirstTrack) {
+                showBriefly(context.applicationContext)
+            } else if (root != null) {
+                // Already up (artwork arriving late for the same track): refresh
+                // the contents without extending the auto-hide deadline.
+                refresh(context.applicationContext)
+            }
+            if (hasTrack) seenFirstTrack = true
         }
     }
 
@@ -96,9 +104,17 @@ object SonoraOverlay {
             if (stopped) {
                 hasTrack = false
                 trackKey = null
+                hide()
             }
-            refresh(context.applicationContext)
         }
+    }
+
+    /** Put the pill up and arm the timer that always takes it back down. */
+    private fun showBriefly(context: Context) {
+        refresh(context)
+        if (root == null) return
+        handler.removeCallbacks(autoHide)
+        handler.postDelayed(autoHide, SHOW_MS)
     }
 
     private fun refresh(context: Context) {
@@ -127,39 +143,8 @@ object SonoraOverlay {
         }
     }
 
-    private fun expandBriefly() {
-        setExpanded(true)
-        handler.removeCallbacks(collapse)
-        handler.postDelayed(collapse, EXPANDED_MS)
-    }
-
-    private fun setExpanded(expanded: Boolean) {
-        val view = root ?: return
-        val layout = params ?: return
-        val manager = windowManager ?: return
-        val density = view.resources.displayMetrics.density
-        val target = ((if (expanded) EXPANDED_WIDTH_DP else COLLAPSED_WIDTH_DP) * density).toInt()
-        if (layout.width == target) return
-        animator?.cancel()
-        animator = ValueAnimator.ofInt(layout.width, target).apply {
-            duration = 380L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { animation ->
-                layout.width = animation.animatedValue as Int
-                try {
-                    manager.updateViewLayout(view, layout)
-                } catch (error: Exception) {
-                    Log.w(TAG, "cannot resize the overlay pill", error)
-                }
-            }
-            start()
-        }
-    }
-
     private fun hide() {
-        handler.removeCallbacks(collapse)
-        animator?.cancel()
-        animator = null
+        handler.removeCallbacks(autoHide)
         val view = root ?: return
         try {
             windowManager?.removeView(view)
@@ -167,7 +152,6 @@ object SonoraOverlay {
             Log.w(TAG, "cannot remove the overlay pill", error)
         }
         root = null
-        params = null
         coverView = null
         titleView = null
         artistView = null
@@ -222,17 +206,17 @@ object SonoraOverlay {
                 setStroke(dp(1), Color.argb(0x33, 0xFF, 0xFF, 0xFF))
             }
             addView(cover, LinearLayout.LayoutParams(dp(40), dp(40)))
-            // Fixed text width: the window itself animates between the collapsed
-            // and expanded widths and clips the text while it travels.
+            // Fixed text width inside the fixed-width pill.
             addView(textBox, LinearLayout.LayoutParams(dp(268), LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
         val layout = WindowManager.LayoutParams(
-            dp(COLLAPSED_WIDTH_DP),
+            dp(PILL_WIDTH_DP),
             dp(56),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -250,12 +234,10 @@ object SonoraOverlay {
         Log.i(TAG, "overlay pill added")
         windowManager = manager
         root = pill
-        params = layout
         coverView = cover
         titleView = titleText
         artistView = artistText
     }
 
-    private const val COLLAPSED_WIDTH_DP = 56
-    private const val EXPANDED_WIDTH_DP = 340
+    private const val PILL_WIDTH_DP = 340
 }
