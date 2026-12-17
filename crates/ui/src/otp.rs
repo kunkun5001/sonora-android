@@ -2,8 +2,9 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
-    MouseButton, Pixels, SharedString, StyleRefinement, UTF16Selection, Window, canvas, div, px,
+    App, Autocapitalize, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Focusable, MouseButton, Pixels, SharedString, StyleRefinement, TextInputAction,
+    TextInputConfiguration, UTF16Selection, Window, canvas, div, px,
 };
 
 use crate::input::{Backspace, BackspaceToStart, BackspaceWord, INPUT_CONTEXT, Paste};
@@ -358,5 +359,56 @@ impl EntityInputHandler for OtpInput {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         Some(self.value.len())
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range_utf16, bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    /// The caret always stands after the last digit, whatever a native
+    /// input method asks to select.
+    fn set_selected_text_range(
+        &mut self,
+        _: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    /// UIKit's text input will not raise a keyboard for a handler that
+    /// cannot say how long its document is.
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.value.len())
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        Some(self.all())
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        TextInputConfiguration {
+            autocorrect: false,
+            autocapitalize: Autocapitalize::None,
+            suggestions: false,
+            input_action: TextInputAction::Done,
+        }
     }
 }

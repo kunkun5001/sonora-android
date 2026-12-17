@@ -9,8 +9,9 @@ Layout, mirroring `android/`:
 - `gpui_platform_ios/` — vendored iOS GPUI backend (see its README for
   provenance and the pre-vendor review).
 - `sonora_ios/` — the entry point binary: provider registration, root view,
-  system-browser sign-in opener, and an in-app log overlay (top-right "log"
-  button; the same lines are appended to `Documents/sonora-ios.log`).
+  system-browser sign-in opener, and an in-app log overlay (the "log"
+  button under the header's right end; the same lines are appended to
+  `Documents/sonora-ios.log`).
 - `app/Info.plist` — bundle metadata, including the `audio` background mode
   and the scene delegate class the vendored backend registers.
 

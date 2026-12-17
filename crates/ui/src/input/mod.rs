@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::actions;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, Global,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString,
-    UTF16Selection, Window, point, px,
+    App, Autocapitalize, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle,
+    Focusable, Global, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ShapedLine,
+    SharedString, TextInputAction, TextInputConfiguration, UTF16Selection, Window, point, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -328,6 +328,9 @@ pub struct Input {
     bare: bool,
     clearable: bool,
     masked: bool,
+    /// Whether the field searches, so a software keyboard offers its search
+    /// return key and leaves the text alone.
+    search: bool,
     /// Whether the text keeps to the field's end rather than its start, as a column of numbers.
     end: bool,
     /// Whether the field holds something that was turned down, which its border shows in the
@@ -372,6 +375,7 @@ impl Input {
             bare: false,
             clearable: false,
             masked: false,
+            search: false,
             end: false,
             invalid: false,
             suffix: None,
@@ -438,6 +442,12 @@ impl Input {
 
     pub fn masked(mut self) -> Self {
         self.masked = true;
+        self
+    }
+
+    /// Marks a field as a search box, for the software keyboard's return key.
+    pub fn search(mut self) -> Self {
+        self.search = true;
         self
     }
 
@@ -1022,15 +1032,17 @@ impl EntityInputHandler for Input {
             .map(|range| self.range_to_utf16(range))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
     }
 
     fn replace_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = self.edited_range(range_utf16.as_ref());
@@ -1040,6 +1052,7 @@ impl EntityInputHandler for Input {
         self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range.take();
+        window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
 
@@ -1048,7 +1061,7 @@ impl EntityInputHandler for Input {
         range_utf16: Option<Range<usize>>,
         text: &str,
         selected: Option<Range<usize>>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let range = self.edited_range(range_utf16.as_ref());
@@ -1064,6 +1077,7 @@ impl EntityInputHandler for Input {
             .unwrap_or(caret..caret);
         self.selected_range = clamp_range(&self.content, &selected);
         self.selection_reversed = false;
+        window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
 
@@ -1074,7 +1088,11 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.last_layout.as_ref()?;
+        // An empty field has no shaped line yet, but a native input method
+        // still needs a caret rectangle to anchor itself to.
+        let Some(line) = self.last_layout.as_ref() else {
+            return Some(Bounds::new(bounds.origin, size(px(1.), bounds.size.height)));
+        };
         let range = clamp_range(&self.content, &self.range_from_utf16(&range_utf16));
         let at = |offset: usize| match self.masked && !self.content.is_empty() {
             true => mask_map(&self.content)[offset],
@@ -1102,6 +1120,67 @@ impl EntityInputHandler for Input {
             false => clamp_offset(&self.content, index),
         };
         Some(offset_to_utf16(&self.content, index))
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range_utf16, bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_range = clamp_range(&self.content, &self.range_from_utf16(&range_utf16));
+        self.selection_reversed = false;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    /// UIKit's text input will not raise a keyboard for a handler that
+    /// cannot say how long its document is: without this (or an editable
+    /// range) the iOS backend judged every field ineligible.
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.content.encode_utf16().count())
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        Some(0..self.content.encode_utf16().count())
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        match (self.masked, self.search) {
+            (true, _) => TextInputConfiguration {
+                autocorrect: false,
+                autocapitalize: Autocapitalize::None,
+                suggestions: false,
+                input_action: TextInputAction::Done,
+            },
+            (false, true) => TextInputConfiguration {
+                autocorrect: false,
+                autocapitalize: Autocapitalize::None,
+                suggestions: false,
+                input_action: TextInputAction::Search,
+            },
+            (false, false) => TextInputConfiguration::default(),
+        }
     }
 }
 

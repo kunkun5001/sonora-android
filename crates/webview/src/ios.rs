@@ -42,6 +42,14 @@ fn class(name: &std::ffi::CStr) -> Result<&'static AnyClass> {
     AnyClass::get(name).with_context(|| format!("the {name:?} class is missing"))
 }
 
+/// Whether `object` answers to `selector`, so a setter the running OS has
+/// dropped is skipped instead of crashing the sign-in.
+fn responds_to(object: *mut AnyObject, selector: objc2::runtime::Sel) -> bool {
+    // SAFETY: `respondsToSelector:` is an `NSObject` method every object here
+    // inherits, and the caller holds the object on the main thread.
+    unsafe { msg_send![object, respondsToSelector: selector] }
+}
+
 /// Retains an autoreleased object a message handed back.
 fn retained(object: *mut AnyObject) -> Option<Retained<AnyObject>> {
     // SAFETY: the pointer came from an Objective-C message on this thread.
@@ -77,6 +85,25 @@ impl Window {
             let store: *mut AnyObject =
                 msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
             let _: () = msg_send![configuration, setWebsiteDataStore: store];
+            // Inline playback keeps media pages from seizing the screen, and
+            // no media type needs a user action before it plays, matching
+            // the other backends. Both live on the configuration, so they
+            // are set before the view copies it. The pre-iOS-10 spelling of
+            // the second (`WKPreferences`
+            // `setMediaPlaybackRequiresUserAction:`) no longer exists and
+            // messaging it crashes, so each setter is sent only where the
+            // object answers to it.
+            if responds_to(configuration, objc2::sel!(setAllowsInlineMediaPlayback:)) {
+                let _: () = msg_send![configuration, setAllowsInlineMediaPlayback: true];
+            }
+            if responds_to(
+                configuration,
+                objc2::sel!(setMediaTypesRequiringUserActionForPlayback:),
+            ) {
+                // `WKAudiovisualMediaTypesNone`.
+                let _: () =
+                    msg_send![configuration, setMediaTypesRequiringUserActionForPlayback: 0usize];
+            }
             retained(configuration).context("cannot create the web view configuration")?
         };
         let view = unsafe {
@@ -92,11 +119,6 @@ impl Window {
         let agent = target.agent.as_deref().unwrap_or(USER_AGENT);
         unsafe {
             let _: () = msg_send![&*view, setCustomUserAgent: &*NSString::from_str(agent)];
-            // Pages may reach for a camera or microphone only through a
-            // prompt this sheet cannot answer; inline playback keeps media
-            // pages from seizing the screen.
-            let preferences: *mut AnyObject = msg_send![&*configuration, preferences];
-            let _: () = msg_send![preferences, setMediaPlaybackRequiresUserAction: false];
         }
         let styling = crate::styling(target);
         for source in target.script.iter().chain(&styling) {

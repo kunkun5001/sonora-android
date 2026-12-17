@@ -456,6 +456,7 @@ impl SettingsView {
                 .icon("icons/search.svg")
                 .blurred()
                 .clearable()
+                .search()
         });
         let filter =
             input::shown(OPEN_FILTER, settings.read(cx).keybinds()).map(SharedString::from);

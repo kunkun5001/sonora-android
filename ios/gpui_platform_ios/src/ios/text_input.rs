@@ -158,17 +158,30 @@ define_class!(
         #[unsafe(method(reconcileTextInput))]
         fn reconcile_text_input(&self) {
             self.ivars().update_pending.set(false);
-            let eligible = self.ivars().keyboard_desired.get()
-                && self.with_handler(|handler| {
-                    if !handler.query_accepts_focused_text_input() { return false; }
-                    let Some(document) = document_range(handler) else { return false; };
-                    handler.selected_text_range(false)
-                        .is_some_and(|selection| contains_range(&document, &selection.range))
-                }).unwrap_or(false);
+            let (eligible, reason) = if !self.ivars().keyboard_desired.get() {
+                (false, "not desired")
+            } else {
+                self.with_handler(|handler| {
+                    if !handler.query_accepts_focused_text_input() {
+                        return (false, "handler refuses focused text input");
+                    }
+                    let Some(document) = document_range(handler) else {
+                        return (false, "handler reports no document length");
+                    };
+                    match handler.selected_text_range(false) {
+                        Some(selection) if contains_range(&document, &selection.range) => {
+                            (true, "eligible")
+                        }
+                        Some(_) => (false, "selection outside the document"),
+                        None => (false, "handler reports no selection"),
+                    }
+                })
+                .unwrap_or((false, "no input handler installed"))
+            };
             self.ivars().keyboard_eligible.set(eligible);
             if self.ivars().keyboard_desired.get() {
                 log::info!(
-                    "ios text input: keyboard desired eligible={eligible} first_responder={}",
+                    "ios text input: keyboard desired eligible={eligible} first_responder={} ({reason})",
                     self.isFirstResponder()
                 );
             }

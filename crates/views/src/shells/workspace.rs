@@ -12,13 +12,13 @@ use router::{Destination, trail};
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
 use ui::{
     Activate, ActiveTheme as _, Deselect, Entrance, Listing, PageDown, PageUp, Remove,
-    SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, Veiled as _,
-    shown_listing,
+    SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectPrevious, Sprung, VeilEdge, VeilRamp,
+    Veiled as _, shown_listing, veil,
 };
 
 use crate::chrome::{
-    AppNotice, BottomTabs, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue, portrait,
-    TitleBarOptions, foot_fade, sheet_frame,
+    AppNotice, BottomTabs, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue,
+    TitleBarOptions, foot_fade, portrait, sheet_frame,
 };
 use crate::shells::Shell;
 
@@ -347,8 +347,7 @@ impl Render for Workspace {
         // bottom tabs stand over the page's foot as one overlay on a fade, and the
         // page pads its foot by their whole height (more while the library chips
         // stand over the tabs) so its last item can still scroll clear of them.
-        let underlap =
-            !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
+        let underlap = !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
         let library_strip = matches!(
             trail(cx).read(cx).current(),
             Destination::Library(_) | Destination::History
@@ -531,7 +530,9 @@ impl Render for Workspace {
         // the flow under it.
         let player_bar = div()
             .relative()
-            .when(portrait, |this| this.rounded_3xl().overflow_hidden().occlude())
+            .when(portrait, |this| {
+                this.rounded_3xl().overflow_hidden().occlude()
+            })
             .map(|bar| match (island, underlap) {
                 (Some((left, width)), _) => bar.absolute().bottom_0().left(left).w(width),
                 (None, true) => bar.absolute().left_0().right_0().bottom_0(),
@@ -712,19 +713,54 @@ impl Render for Workspace {
                                 .right_0()
                                 .bottom_0()
                                 .h(bottom + px(PORTRAIT_FADE_RISE))
-                                .flex()
-                                .flex_col()
-                                .children((0..PORTRAIT_FADE_PIECES).map(|piece| {
-                                    let ramp = |at: usize| {
-                                        let share = at as f32 / PORTRAIT_FADE_PIECES as f32;
-                                        theme.background.opacity(share * share)
-                                    };
-                                    div().flex_1().w_full().bg(linear_gradient(
-                                        180.,
-                                        linear_color_stop(ramp(piece), 0.),
-                                        linear_color_stop(ramp(piece + 1), 1.),
+                                // On iOS the foot chrome stands on a material, the
+                                // way a SwiftUI tab bar does: what scrolls under
+                                // it blurs and is tinted most of the way to the
+                                // page colour, so cards never read through the
+                                // tabs. The plain fade left them sharp and half
+                                // visible there. Other platforms keep the fade
+                                // they were tuned with.
+                                .when(cfg!(target_os = "ios"), |this| {
+                                    this.child(veil(
+                                        VeilEdge::Bottom,
+                                        VeilRamp::Steep,
+                                        bottom + px(PORTRAIT_FADE_RISE),
+                                        px(18.),
+                                        theme.background,
+                                        Corners::default(),
+                                        window,
                                     ))
-                                })),
+                                })
+                                .child(div().absolute().inset_0().flex().flex_col().children(
+                                    (0..PORTRAIT_FADE_PIECES).map(|piece| {
+                                        let ramp = |at: usize| {
+                                            let share = at as f32 / PORTRAIT_FADE_PIECES as f32;
+                                            let opacity = match cfg!(target_os = "ios") {
+                                                // Near-opaque where the mini player
+                                                // and tabs stand, dissolving only
+                                                // through the rise above them.
+                                                true => {
+                                                    let stack = PORTRAIT_FADE_RISE
+                                                        / (f32::from(bottom) + PORTRAIT_FADE_RISE);
+                                                    match share <= stack {
+                                                        true => 0.88 * (share / stack).powi(2),
+                                                        false => {
+                                                            0.88 + 0.10 * (share - stack)
+                                                                / (1. - stack)
+                                                        }
+                                                    }
+                                                }
+                                                false => share * share,
+                                            };
+                                            theme.background.opacity(opacity)
+                                        };
+                                        div().flex_1().w_full().bg(linear_gradient(
+                                            180.,
+                                            linear_color_stop(ramp(piece), 0.),
+                                            linear_color_stop(ramp(piece + 1), 1.),
+                                        ))
+                                    }),
+                                )),
                         )
                         .child(
                             div()

@@ -112,6 +112,7 @@ impl Powerbar {
                         .icon("icons/search.svg")
                         .bare()
                         .clearable()
+                        .search()
                 });
                 cx.observe(&input, |this: &mut Powerbar, input, cx| {
                     let query = input.read(cx).text().to_owned();

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{
     App, Application, AssetSource, ClipboardItem, Context, Entity, IntoElement, Render,
-    SharedString, Window, WindowOptions, div, prelude::*,
+    SharedString, Window, WindowOptions, div, prelude::*, px,
 };
 use music::LyricsProvider;
 use router::Screen;
@@ -333,13 +333,15 @@ impl Render for IosShell {
             .pr(insets.right)
             .child(self.root.clone())
             .child(
+                // Below the header row, clear of the account button it used
+                // to cover in the top-right corner.
                 div()
                     .absolute()
-                    .top(insets.top)
+                    .top(insets.top + px(52.))
                     .right_2()
                     .id("ios-log-toggle")
-                    .px_2()
-                    .py_1()
+                    .px_1p5()
+                    .py_0p5()
                     .rounded_md()
                     .bg(theme.background)
                     .border_1()
