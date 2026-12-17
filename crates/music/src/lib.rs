@@ -1361,14 +1361,14 @@ pub fn return_to_app() {
 
 /// Opens a sign-in page in the system browser.
 pub fn open_browser(url: &str) {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         match BROWSER_OPENER.get() {
             Some(opener) => opener(url),
             None => log::warn!("cannot open browser for sign-in: no platform opener registered"),
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     open::that_in_background(url);
 }
 pub type InputSource = tokio::sync::mpsc::UnboundedReceiver<String>;

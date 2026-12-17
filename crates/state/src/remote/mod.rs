@@ -18,12 +18,12 @@ use crate::{Cover, Io, Playback, PlaybackState, Queue, Repeat, Sonora, join};
 mod android;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod mpris;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios"))]
 mod souvlaki;
 
 #[cfg(target_os = "android")]
 use self::android::Controls;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios"))]
 use self::souvlaki::Controls;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use mpris::Controls;

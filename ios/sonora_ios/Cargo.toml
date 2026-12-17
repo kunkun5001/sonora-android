@@ -1,0 +1,59 @@
+[package]
+name = "sonora_ios"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+license = "GPL-3.0-or-later"
+description = "iOS entry point for Sonora (bring-up spike)"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sonora_ios"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+dirs = "6.0"
+futures.workspace = true
+
+# default-features = false is REQUIRED, as on Android: the default feature
+# set pulls desktop-only platform pieces.
+gpui = { workspace = true, default-features = false }
+gpui_platform_ios = { path = "../gpui_platform_ios" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSString", "NSURL"] }
+objc2-ui-kit.workspace = true
+reqwest13 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# Sonora itself. These path dependencies live in the separate Sonora
+# workspace; the iOS workflow checks this repository out as the sonora-src
+# sibling of the gpui workspace and injects this crate into it, the same
+# layout the Android build uses.
+i18n = { path = "../../../sonora-src/crates/i18n" }
+icons = { path = "../../../sonora-src/crates/icons" }
+input = { path = "../../../sonora-src/crates/input" }
+music = { path = "../../../sonora-src/crates/music" }
+router = { path = "../../../sonora-src/crates/router" }
+state = { path = "../../../sonora-src/crates/state", features = ["bundled-sqlite"] }
+storage = { path = "../../../sonora-src/crates/storage" }
+ui = { path = "../../../sonora-src/crates/ui" }
+views = { path = "../../../sonora-src/crates/views" }
+
+spotify = { path = "../../../sonora-src/crates/spotify" }
+apple = { path = "../../../sonora-src/crates/apple" }
+youtube = { path = "../../../sonora-src/crates/youtube" }
+subsonic = { path = "../../../sonora-src/crates/subsonic" }
+deezer = { path = "../../../sonora-src/crates/deezer" }
+tidal = { path = "../../../sonora-src/crates/tidal" }
+jellyfin = { path = "../../../sonora-src/crates/jellyfin" }
+plex = { path = "../../../sonora-src/crates/plex" }
+soundcloud = { path = "../../../sonora-src/crates/soundcloud" }
+local = { path = "../../../sonora-src/crates/local" }
+lyric-sources = { path = "../../../sonora-src/crates/lyric-sources" }
