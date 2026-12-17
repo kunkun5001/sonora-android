@@ -27,8 +27,9 @@ queued job can be cancelled before any step runs; re-triggering the
 workflow (or pushing again) is the remedy, not a code change. Pinning
 `runs-on` to a fixed image label is the other reported workaround.
 
-Spike scope: launch and portrait UI. Not yet wired: AVAudioSession and
-background playback, lock-screen controls, WebView sign-in (system browser
-for now; the OAuth loopback redirect across the Safari round-trip is
-unverified), document picking for local files, and Keychain storage for
-the vault key.
+Scope: launch and portrait UI, safe-area layout, edge-swipe back, long-press
+menus, the system keyboard, AVAudioSession background playback with
+lock-screen controls through the shared remote path, and cookie sign-ins in
+a WKWebView sheet. OAuth pages still open in the system browser, and the
+loopback redirect across the Safari round-trip is unverified. Not yet wired:
+document picking for local files and Keychain storage for the vault key.

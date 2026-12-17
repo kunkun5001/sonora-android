@@ -14,11 +14,12 @@ use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
-    DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
-    TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, WindowParams, WindowVisibility, px, size,
+    DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    TextInputConfiguration, TextInputStateChange, TouchEvent, TouchId, TouchPhase,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets,
+    WindowParams, WindowVisibility, px, size,
 };
 use gpui_platform_apple::{
     main_thread_marker,
@@ -31,7 +32,8 @@ use objc2::{
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
+    NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectNSDelayedPerforming,
+    NSObjectProtocol, NSSet, NSValue,
 };
 use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{
@@ -56,6 +58,10 @@ use std::{
 };
 
 const KEYBOARD_DISMISS_DISTANCE: Pixels = px(24.);
+/// How long a touch rests before it means a right click, matching Android.
+const LONG_PRESS_DELAY: f64 = 0.45;
+/// How far a resting touch may wander before the long press is called off.
+const LONG_PRESS_SLOP: Pixels = px(10.);
 
 #[derive(Clone, Copy)]
 struct KeyboardDismissTouch {
@@ -198,6 +204,12 @@ define_class!(
             self.ivars()
                 .with_window(|window| window.handle_back_gesture(recognizer));
         }
+
+        #[unsafe(method(handleLongPress:))]
+        fn handle_long_press(&self, _sender: Option<&AnyObject>) {
+            self.ivars()
+                .with_window(|window| window.fire_long_press());
+        }
     }
 
     unsafe impl UIGestureRecognizerDelegate for MetalView {
@@ -283,6 +295,11 @@ pub(crate) struct IosWindowState {
     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
+    /// The resting touch a long-press timer is armed for, and where it went down.
+    long_press_touch: Cell<Option<(TouchId, Point<Pixels>)>>,
+    /// The touch that already fired as a right click; its remaining samples
+    /// are swallowed so the lift does not also land as a tap.
+    long_pressed_touch: Cell<Option<TouchId>>,
     keyboard_height: Cell<f32>,
     /// Current mouse position (from touch)
     mouse_position: Cell<Point<Pixels>>,
@@ -443,6 +460,8 @@ impl IosWindow {
             insets_changed_callback: CallbackSlot::default(),
             keyboard_dismiss_touch: Cell::new(None),
             back_gesture_start: Cell::new(None),
+            long_press_touch: Cell::new(None),
+            long_pressed_touch: Cell::new(None),
             keyboard_height: Cell::new(0.),
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
@@ -542,9 +561,105 @@ impl IosWindowState {
             predicted_position: None,
             force: touch_force(touch),
         };
+        if self.long_pressed_touch.get() == Some(id) {
+            if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.long_pressed_touch.set(None);
+            }
+            return;
+        }
         self.handle_keyboard_dismiss_touch(&event);
-        self.input_callback
-            .with(|callback| callback(PlatformInput::Touch(event)));
+        let claimed = self
+            .input_callback
+            .with(|callback| callback(PlatformInput::Touch(event.clone())))
+            .is_some_and(|result| result.default_prevented);
+        self.track_long_press(event, claimed);
+    }
+
+    /// Arms the long-press timer for a resting touch no element claimed, and
+    /// calls it off when the finger wanders or lifts, as Android's Kotlin
+    /// timer does.
+    fn track_long_press(&self, event: TouchEvent, claimed: bool) {
+        match event.phase {
+            TouchPhase::Started if !claimed => {
+                self.long_press_touch.set(Some((event.id, event.position)));
+                // SAFETY: `MetalView` implements `handleLongPress:`.
+                unsafe {
+                    self.view.performSelector_withObject_afterDelay(
+                        sel!(handleLongPress:),
+                        None,
+                        LONG_PRESS_DELAY,
+                    );
+                }
+            }
+            TouchPhase::Moved => {
+                let wandered = self
+                    .long_press_touch
+                    .get()
+                    .filter(|(id, _)| *id == event.id)
+                    .is_some_and(|(_, start)| {
+                        let delta = event.position - start;
+                        delta.x.abs() > LONG_PRESS_SLOP || delta.y.abs() > LONG_PRESS_SLOP
+                    });
+                if wandered {
+                    self.cancel_long_press();
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self
+                    .long_press_touch
+                    .get()
+                    .is_some_and(|(id, _)| id == event.id)
+                {
+                    self.cancel_long_press();
+                }
+            }
+            TouchPhase::Started => {}
+        }
+    }
+
+    fn cancel_long_press(&self) {
+        self.long_press_touch.set(None);
+        // SAFETY: cancels only this view's pending `handleLongPress:`.
+        unsafe {
+            NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
+                &self.view,
+                sel!(handleLongPress:),
+                None,
+            );
+        }
+    }
+
+    /// A held touch means a right click, as on Android: the touch is
+    /// cancelled and a right-button press and release land where the finger
+    /// rests, so context menus open the way the desktop opens them.
+    fn fire_long_press(&self) {
+        let Some((id, position)) = self.long_press_touch.take() else {
+            return;
+        };
+        self.long_pressed_touch.set(Some(id));
+        self.input_callback.with(|callback| {
+            callback(PlatformInput::Touch(TouchEvent {
+                id,
+                phase: TouchPhase::Cancelled,
+                position,
+                predicted_position: None,
+                force: None,
+            }));
+            callback(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+            callback(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }))
+        });
+        self.request_frame();
     }
 
     /// Delivers one step of a trackpad or mouse-wheel scroll gesture.

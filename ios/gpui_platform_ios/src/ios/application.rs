@@ -12,7 +12,7 @@ use objc2_foundation::{
     NSDictionary, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString,
     NSUserActivity, NSUserActivityTypeBrowsingWeb,
 };
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIOpenURLContext, UIScene,
     UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIWindowScene,
@@ -332,6 +332,9 @@ define_class!(
             let display_link = unsafe {
                 let display_link =
                     CADisplayLink::displayLinkWithTarget_selector(self, sel!(renderFrame:));
+                // ProMotion phones otherwise cap the link at 60 Hz; the
+                // range lets it follow the display up to 120 Hz.
+                display_link.setPreferredFrameRateRange(CAFrameRateRange::new(30., 120., 120.));
                 display_link.setPaused(true);
                 display_link.addToRunLoop_forMode(
                     &NSRunLoop::mainRunLoop(),

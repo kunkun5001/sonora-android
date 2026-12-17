@@ -166,8 +166,17 @@ define_class!(
                         .is_some_and(|selection| contains_range(&document, &selection.range))
                 }).unwrap_or(false);
             self.ivars().keyboard_eligible.set(eligible);
+            if self.ivars().keyboard_desired.get() {
+                log::info!(
+                    "ios text input: keyboard desired eligible={eligible} first_responder={}",
+                    self.isFirstResponder()
+                );
+            }
             if self.canBecomeFirstResponder() {
-                if !self.isFirstResponder() { self.becomeFirstResponder(); }
+                if !self.isFirstResponder() {
+                    let became = self.becomeFirstResponder();
+                    log::info!("ios text input: becomeFirstResponder={became}");
+                }
             } else if self.isFirstResponder() {
                 let previous = self.ivars().reconciling_responder.replace(true);
                 self.resignFirstResponder();
@@ -583,6 +592,7 @@ impl TextInputView {
     }
 
     pub(super) fn set_keyboard_visible(&self, visible: bool) {
+        log::info!("ios text input: keyboard visible={visible}");
         self.ivars().keyboard_desired.set(visible);
         self.refresh_keyboard();
     }

@@ -16,7 +16,7 @@
 //! is loaded once more: with the account already in, it only runs the hop that was skipped, which
 //! is exactly what the page's own Sign in button would do.
 //!
-//! macOS, Windows, Linux and Android have native backends. Every other platform reports
+//! macOS, Windows, Linux, Android and iOS have native backends. Every other platform reports
 //! `supported() == false` and `Page::open` fails, so a caller falls back to pasting a header or
 //! goes without a token.
 
@@ -37,8 +37,18 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios"
+))]
 mod native;
+
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+use ios as platform;
 
 #[cfg(target_os = "android")]
 mod android;
@@ -51,14 +61,16 @@ pub use android::{AndroidBackend, set_android_backend};
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 )))]
 mod unsupported;
 #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
     target_os = "linux",
-    target_os = "android"
+    target_os = "android",
+    target_os = "ios"
 )))]
 use unsupported as platform;
 

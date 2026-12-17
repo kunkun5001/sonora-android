@@ -5,9 +5,12 @@
 //! `gpui_platform_ios` backend instead of `gpui_platform`, whose
 //! `current_platform()` has no iOS backend in the sonorahq/gpui fork.
 //!
-//! Spike scope: the app launches and shows the portrait UI. Background
-//! playback, lock-screen controls, WebView sign-in and document picking are
-//! later stages; sign-in pages open in the system browser for now.
+//! The portrait UI runs as on Android. Background playback goes through an
+//! AVAudioSession playback category (the `audio` background mode is in
+//! Info.plist) and lock-screen controls through the shared souvlaki remote
+//! path; cookie sign-ins run in a WKWebView window (the `webview` crate's
+//! iOS backend), while OAuth pages open in the system browser. Document
+//! picking is a later stage.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -24,6 +27,7 @@ use state::{Io, Sonora};
 use ui::ActiveTheme as _;
 use views::Root;
 
+const APP_ICON_SVG: &[u8] = include_bytes!("../../../../sonora-src/assets/macos/sonora.svg");
 const INTER_BOLD: &[u8] = include_bytes!("../../../../sonora-src/assets/fonts/Inter-Bold.ttf");
 const INTER_ITALIC: &[u8] = include_bytes!("../../../../sonora-src/assets/fonts/Inter-Italic.ttf");
 const INTER_MEDIUM: &[u8] = include_bytes!("../../../../sonora-src/assets/fonts/Inter-Medium.ttf");
@@ -60,12 +64,7 @@ impl log::Log for CaptureLogger {
             }
             lines.push_back(line.clone());
         }
-        if let Some(path) = log_file_path()
-            && let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-        {
+        if let Some(file) = log_file() {
             let _ = writeln!(file, "{line}");
         }
     }
@@ -73,8 +72,19 @@ impl log::Log for CaptureLogger {
     fn flush(&self) {}
 }
 
-fn log_file_path() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|home| home.join("Documents").join("sonora-ios.log"))
+fn log_file() -> Option<std::sync::MutexGuard<'static, std::io::BufWriter<std::fs::File>>> {
+    static FILE: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = dirs::home_dir()?.join("Documents").join("sonora-ios.log");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()?;
+        Some(Mutex::new(std::io::BufWriter::new(file)))
+    })
+    .as_ref()
+    .and_then(|file| file.lock().ok())
 }
 
 fn install_logger() {
@@ -88,6 +98,9 @@ struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "brand/sonora.svg" {
+            return Ok(Some(Cow::Borrowed(APP_ICON_SVG)));
+        }
         Ok(icons::asset(path).map(Cow::Borrowed))
     }
 
@@ -130,6 +143,45 @@ fn open_url(url: &str) {
 fn open_url(url: &str) {
     log::warn!("sonora: browser opener is iOS-only, ignoring {url}");
 }
+
+/// Puts the audio session in the playback category and activates it, which
+/// is what lets playback continue in the background (with the `audio`
+/// background mode) and past the silent switch. Raw messages keep this free
+/// of an AVFoundation binding crate; the framework is linked directly.
+#[cfg(target_os = "ios")]
+fn configure_audio_session() {
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {}
+
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::NSString;
+
+    let Some(class) = AnyClass::get(c"AVAudioSession") else {
+        log::error!("sonora: AVAudioSession class is missing");
+        return;
+    };
+    unsafe {
+        let session: *mut objc2::runtime::AnyObject = msg_send![class, sharedInstance];
+        if session.is_null() {
+            log::error!("sonora: AVAudioSession sharedInstance is null");
+            return;
+        }
+        // AVAudioSessionCategoryPlayback is the string "AVAudioSessionCategoryPlayback".
+        let category = NSString::from_str("AVAudioSessionCategoryPlayback");
+        let mut error: *mut objc2::runtime::AnyObject = std::ptr::null_mut();
+        let set: bool = msg_send![session, setCategory: &*category, error: &mut error];
+        if !set {
+            log::error!("sonora: cannot set the audio session category");
+            return;
+        }
+        let active: bool = msg_send![session, setActive: true, error: &mut error];
+        log::info!("sonora: audio session playback category active={active}");
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn configure_audio_session() {}
 
 /// A reqwest-backed GPUI HTTP client, as on Android: GPUI defaults to a null
 /// client, which leaves artwork as placeholders.
@@ -307,6 +359,7 @@ impl Render for IosShell {
 fn main() {
     install_logger();
     log::info!("sonora: iOS entry point starting");
+    configure_audio_session();
     music::set_browser_opener(open_url);
 
     // reqwest is built without a provider; Sonora's music stack expects ring

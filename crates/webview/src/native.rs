@@ -7,9 +7,13 @@ use crate::Cookie;
 
 /// How big the sign-in window opens, and how small it may be dragged. Each backend spells these in
 /// its own toolkit's units.
+#[cfg(not(target_os = "ios"))]
 pub(crate) const WIDTH: i32 = 520;
+#[cfg(not(target_os = "ios"))]
 pub(crate) const HEIGHT: i32 = 720;
+#[cfg(not(target_os = "ios"))]
 pub(crate) const MIN_WIDTH: i32 = 400;
+#[cfg(not(target_os = "ios"))]
 pub(crate) const MIN_HEIGHT: i32 = 500;
 
 /// The state of one cookie round trip.

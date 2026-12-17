@@ -838,22 +838,50 @@ impl Root {
     /// Hears system back wherever it lands. The element `on_back_gesture`
     /// always claims the press, which would hide the root from Kotlin's
     /// two-press exit, so this claims by hand only when `handle_back` acted.
+    /// Whether `handle_back` would act, without acting. The iOS edge-pan
+    /// recognizer only begins when the gesture is claimed at `Started`, so
+    /// the claim has to be decided before the commit lands.
+    fn can_handle_back(&self, window: &mut Window, cx: &Context<Self>) -> bool {
+        if ui::menu_open(cx)
+            || self.dialogs.any_open(window, cx)
+            || self.jam_invite.read(cx).open(window, cx)
+            || self.theme_invite.read(cx).open(window, cx)
+            || self.powerbar.read(cx).open(window, cx)
+        {
+            return true;
+        }
+        !self.signing_in
+            && (matches!(self.view, RootView::Fullscreen)
+                || router::trail(cx).read(cx).can_go_back())
+    }
+
     fn back_listener(&self, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let root = cx.entity().downgrade();
         gpui::canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 window.on_mouse_event(move |event: &gpui::BackGestureEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Bubble
-                        || event.phase != gpui::BackGesturePhase::Committed
-                    {
+                    if phase != gpui::DispatchPhase::Bubble {
                         return;
                     }
-                    let handled = root
-                        .update(cx, |this, cx| this.handle_back(window, cx))
-                        .unwrap_or(false);
-                    if handled {
-                        window.prevent_default();
+                    match event.phase {
+                        gpui::BackGesturePhase::Started => {
+                            let claimed = root
+                                .update(cx, |this, cx| this.can_handle_back(window, cx))
+                                .unwrap_or(false);
+                            if claimed {
+                                window.prevent_default();
+                            }
+                        }
+                        gpui::BackGesturePhase::Committed => {
+                            let handled = root
+                                .update(cx, |this, cx| this.handle_back(window, cx))
+                                .unwrap_or(false);
+                            if handled {
+                                window.prevent_default();
+                            }
+                        }
+                        _ => {}
                     }
                 });
             },
@@ -1674,6 +1702,7 @@ impl Render for Root {
             _ => Phase::Settled,
         };
         let viewport = window.viewport_size();
+        let insets = window.insets().effective();
         let reach = f32::from(viewport.width.max(viewport.height));
         // Below `Room::Wide` the player keeps its controls where the player bar has them, so it
         // only fades in, since a zoom would slide them off the bar's under the fade. A see-through
@@ -1901,8 +1930,18 @@ impl Render for Root {
             // Under a fractional scale a whole number of logical pixels can end between two
             // device pixels. Laying the root out on the device grid keeps everything hung from
             // the window's foot on it too, so the player bar draws the same at every height.
-            .w(ui::snapped(viewport.width, window))
-            .h(ui::snapped(viewport.height, window))
+            // The mobile shells pad this root by the window insets (safe
+            // area and keyboard), so the root takes what is left of the
+            // viewport rather than the whole of it; on desktop the insets
+            // are zero and this is the viewport as before.
+            .w(ui::snapped(
+                viewport.width - insets.left - insets.right,
+                window,
+            ))
+            .h(ui::snapped(
+                viewport.height - insets.top - insets.bottom,
+                window,
+            ))
             .when_some(radius, |this, radius| {
                 this.rounded(radius).overflow_hidden()
             })

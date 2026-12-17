@@ -101,9 +101,9 @@ const ISLAND_MAX: f32 = 800.;
 const EDGE: Pixels = px(1.);
 /// How tall the seek bar's hit area stands, in pads, as `ui::Scrubber` lays it out. Its line
 /// sits in the middle of it. Touch gets a taller strip than a mouse.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const SEEK_HIT: f32 = 5.;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const SEEK_HIT: f32 = 3.;
 /// The hit strip a mouse gets, in pads: the classic column is laid out to this, and a taller
 /// touch strip overlaps the room around it instead of pushing the transport up.

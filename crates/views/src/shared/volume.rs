@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Entity, MouseDownEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString,
-    Task, Window, deferred, div, px, relative,
+    Bounds, Context, Entity, MouseDownEvent, MouseUpEvent, Pixels, ScrollEvent, SharedString, Task,
+    Window, deferred, div, px, relative,
 };
 use i18n::t;
 use state::Playback;
@@ -96,7 +96,7 @@ impl RisingVolume {
     }
 
     /// Toggles the tap pin, arming the idle wait when it goes up.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn toggle_pinned<V: VolumeHost>(&mut self, cx: &mut Context<V>) {
         match self.pinned {
             true => self.dismiss_pinned(),
@@ -336,9 +336,7 @@ pub(crate) fn rising_volume<V: VolumeHost>(
                                     .mx(Pixels::ZERO - reach)
                                     .on_children_prepainted({
                                         let panel_at = volume.panel_at.clone();
-                                        move |bounds, _, _| {
-                                            panel_at.set(bounds.first().copied())
-                                        }
+                                        move |bounds, _, _| panel_at.set(bounds.first().copied())
                                     })
                                     .child(panel)
                                     .rising("volume-rise"),
@@ -358,12 +356,12 @@ fn mute_button<V: VolumeHost>(level: f32, cx: &mut Context<V>) -> Button {
             // On touch there is no hover to raise the slider, so the button's
             // job is showing and hiding it; muting by tap only surprises.
             // Sliding to zero still silences. Desktop keeps click-to-mute.
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             {
                 this.volume().toggle_pinned(cx);
                 cx.notify();
             }
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             this.playback()
                 .update(cx, |playback, cx| playback.toggle_muted(cx));
         }))

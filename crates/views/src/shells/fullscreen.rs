@@ -123,9 +123,9 @@ const DOCK_BLUR_LEAST: Pixels = px(0.05);
 const REST: Duration = Duration::from_millis(1000);
 /// How long a press holds the controls up on touch, where no hover keeps them awake and a
 /// tap has to leave time to reach a control. A mouse press rests as hover does.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const PRESS_REST: Duration = Duration::from_secs(4);
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const PRESS_REST: Duration = REST;
 const WAKE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How far the pointer has to travel, in pixels, before it wakes the controls, so the drift a
