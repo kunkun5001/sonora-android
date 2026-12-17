@@ -2,6 +2,9 @@ package dev.sonora.android
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PixelFormat
@@ -50,8 +53,12 @@ import android.widget.TextView
 object SonoraOverlay {
     private const val TAG = "SonoraOverlay"
 
-    /** How long the pill stays up after a track change before removing itself. */
-    private const val SHOW_MS = 4_500L
+    /**
+     * How long the pill stays up after a track change before removing itself.
+     * Diagnostic build: 30s instead of 4.5s so the window can be caught in
+     * dumpsys while it is up; restore 4_500L once visibility is settled.
+     */
+    private const val SHOW_MS = 30_000L
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -181,8 +188,11 @@ object SonoraOverlay {
         artistView = null
     }
 
-    private fun ensureView(context: Context) {
+    private fun ensureView(serviceContext: Context) {
         if (root != null) return
+        // Diagnostic build: build and add the pill through a
+        // DEFAULT_DISPLAY context (see defaultDisplayContext).
+        val context = defaultDisplayContext(serviceContext)
         val density = context.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
@@ -234,6 +244,12 @@ object SonoraOverlay {
             addView(textBox, LinearLayout.LayoutParams(dp(268), LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
+        // Diagnostic build: mirror the Android CTS AccessibilityOverlayTest
+        // shape (FLAG_LAYOUT_INSET_DECOR, a window title, explicit alpha) and
+        // add through a DEFAULT_DISPLAY context, logging where the window
+        // actually lands. On device the pill logged as added but was never
+        // seen in VD or Home, so which display Horizon OS puts it on (if
+        // any) is the open question.
         val layout = WindowManager.LayoutParams(
             dp(PILL_WIDTH_DP),
             dp(56),
@@ -241,27 +257,88 @@ object SonoraOverlay {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = dp(28)
+            alpha = 1.0f
+            setTitle("SonoraOverlayPill")
         }
 
         val manager = context.getSystemService(WindowManager::class.java)
+        Log.i(
+            TAG,
+            "overlay pill adding: serviceDisplay=${displayIdOf(serviceContext)} " +
+                "hostDisplay=${displayIdOf(context)} density=$density " +
+                "width=${layout.width} height=${layout.height} " +
+                "gravity=${layout.gravity} x=${layout.x} y=${layout.y} " +
+                "flags=${layout.flags} type=${layout.type} alpha=${layout.alpha}",
+        )
         try {
             manager.addView(pill, layout)
         } catch (error: Exception) {
             Log.w(TAG, "cannot add the overlay pill", error)
             return
         }
-        Log.i(TAG, "overlay pill added")
+        Log.i(
+            TAG,
+            "overlay pill added: token=${pill.windowToken} " +
+                "attached=${pill.isAttachedToWindow} visibility=${pill.visibility} " +
+                "size=${pill.width}x${pill.height}",
+        )
+        pill.post {
+            Log.i(
+                TAG,
+                "overlay pill post: token=${pill.windowToken} " +
+                    "attached=${pill.isAttachedToWindow} visibility=${pill.visibility} " +
+                    "size=${pill.width}x${pill.height} shown=${pill.isShown}",
+            )
+        }
         windowManager = manager
         root = pill
         coverView = cover
         titleView = titleText
         artistView = artistText
     }
+
+    /**
+     * A context bound to [Display.DEFAULT_DISPLAY], so the pill window is
+     * added to the default display rather than whatever display the service
+     * context happens to carry. Falls back to [context] (with a log) when
+     * the default display cannot be resolved.
+     */
+    private fun defaultDisplayContext(context: Context): Context {
+        val display = try {
+            context.getSystemService(DisplayManager::class.java)
+                ?.getDisplay(Display.DEFAULT_DISPLAY)
+        } catch (error: Exception) {
+            Log.w(TAG, "cannot resolve default display; using service context", error)
+            null
+        }
+        if (display == null) {
+            Log.i(TAG, "no default display; using service context for the pill")
+            return context
+        }
+        Log.i(TAG, "default display id=${display.displayId} name=${display.name}")
+        return try {
+            context.createDisplayContext(display)
+        } catch (error: Exception) {
+            Log.w(TAG, "createDisplayContext failed; using service context", error)
+            context
+        }
+    }
+
+    /** The display [context] is bound to, or -1 when it has none. */
+    private fun displayIdOf(context: Context): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display?.displayId ?: -1
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(WindowManager::class.java)
+                ?.defaultDisplay?.displayId ?: -1
+        }
 
     private const val PILL_WIDTH_DP = 340
 }
