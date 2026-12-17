@@ -439,16 +439,15 @@ class SonoraBridge(
     fun isQuest(): Int = if (isQuestDevice(context)) 1 else 0
 
     /**
-     * Whether the platform can blur what is behind Sonora's window: 1 when
-     * Android 12+'s cross-window blur is available and enabled, else 0.
-     * Horizon OS may report either way; where it says no, the blur setting
-     * stays hidden and a blurred ask degrades to plain transparency.
+     * Whether the platform can blur what is behind Sonora's window: 1 on
+     * Android 12+, where cross-window blur exists, else 0. Whether the
+     * compositor honours it right now is the system's call —
+     * isCrossWindowBlurEnabled reads false on both the Quest and Samsung
+     * phones — so the setting is offered on capability and a blurred ask
+     * degrades to plain transparency where the shell ignores it.
      */
-    fun backgroundBlurSupported(): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
-        val manager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        return if (manager?.isCrossWindowBlurEnabled == true) 1 else 0
-    }
+    fun backgroundBlurSupported(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 1 else 0
 
     /** Asks the compositor to blur behind the window, or stops asking. */
     fun setBackgroundBlur(radius: Int) {
