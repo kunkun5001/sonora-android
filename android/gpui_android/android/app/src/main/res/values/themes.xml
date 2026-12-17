@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      The window itself is translucent with no background of its own, so
+      nothing opaque sits behind the SurfaceView. Sonora draws its whole
+      background itself, alpha included, from the window transparency
+      setting; on a Quest that alpha can reach the panel compositor and
+      show the room behind the panel. The theme is shared with phones,
+      where it is harmless: the swapchain there stays opaque (see
+      gpui_android's window), so the surface still covers the window and
+      only the launch preview shows what was behind.
+    -->
+    <style name="Theme.Sonora" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+    </style>
+</resources>

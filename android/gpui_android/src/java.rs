@@ -79,6 +79,14 @@ pub fn night_mode() -> Option<bool> {
     }
 }
 
+/// Whether this device is a Meta Quest, as Kotlin reads it from the build
+/// identity and system features. Only there may the window carry alpha:
+/// the panel compositor can show the room behind a translucent surface,
+/// while on a phone the same wiring would expose the app behind Sonora.
+pub fn is_quest() -> bool {
+    bridge_int("isQuest") == Some(1)
+}
+
 fn bridge_int(method: &str) -> Option<i32> {
     let vm = VM.get()?;
     let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
@@ -228,12 +236,7 @@ pub fn media_playback(playing: bool, stopped: bool, position_ms: u64) {
             JValue::Bool(u8::from(stopped)),
             JValue::Long(position_ms as i64),
         ];
-        if let Err(error) = env.call_method(
-            bridge.as_obj(),
-            "mediaPlayback",
-            "(ZZJ)V",
-            &args,
-        ) {
+        if let Err(error) = env.call_method(bridge.as_obj(), "mediaPlayback", "(ZZJ)V", &args) {
             log::warn!("SonoraBridge.mediaPlayback failed: {error}");
         }
         clear_exception(env);
@@ -272,8 +275,7 @@ fn bridge_string_arg(method: &str, value: &str) {
             return;
         };
         let args = [JValue::Object(&text)];
-        if let Err(error) =
-            env.call_method(bridge.as_obj(), method, "(Ljava/lang/String;)V", &args)
+        if let Err(error) = env.call_method(bridge.as_obj(), method, "(Ljava/lang/String;)V", &args)
         {
             log::warn!("SonoraBridge.{method} failed: {error}");
         }
@@ -379,7 +381,10 @@ pub fn webview_cookies(url: &str) -> Option<String> {
                 if let Ok(object) = value.l()
                     && !object.is_null()
                 {
-                    header = env.get_string(&JString::from(object)).ok().map(String::from);
+                    header = env
+                        .get_string(&JString::from(object))
+                        .ok()
+                        .map(String::from);
                 }
             }
             Err(error) => log::warn!("SonoraBridge.webViewCookies failed: {error}"),
@@ -492,9 +497,7 @@ pub fn prompt_paths(
                     if let Some(error) = result.strip_prefix("ERROR:") {
                         anyhow::bail!("file picker failed: {error}");
                     }
-                    return Ok(Some(
-                        result.lines().map(std::path::PathBuf::from).collect(),
-                    ));
+                    return Ok(Some(result.lines().map(std::path::PathBuf::from).collect()));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }

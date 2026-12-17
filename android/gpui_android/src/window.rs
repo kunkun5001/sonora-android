@@ -134,6 +134,16 @@ pub struct AndroidWindow {
     night_mode: Cell<Option<bool>>,
     on_appearance_changed: RefCell<Option<Box<dyn FnMut()>>>,
 
+    /// Whether this device is a Quest, where a translucent panel can show
+    /// the room or another panel behind Sonora. Phones stay opaque: a
+    /// see-through Activity there would show the app behind it, which the
+    /// window transparency setting never promised on Android.
+    transparency_allowed: bool,
+    /// The background appearance Sonora last asked for, kept so a rebuilt
+    /// surface (rotation, background return) configures its swapchain the
+    /// same way instead of falling back to opaque.
+    background_appearance: Cell<WindowBackgroundAppearance>,
+
     /// Latest safe-area/IME insets, in logical pixels.
     insets: RefCell<WindowInsets>,
 
@@ -191,6 +201,8 @@ impl AndroidWindow {
             on_back_handler: RefCell::new(None),
             night_mode: Cell::new(night_mode),
             on_appearance_changed: RefCell::new(None),
+            transparency_allowed: crate::java::is_quest(),
+            background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             insets: RefCell::new(WindowInsets::default()),
             touch: TouchRouter::default(),
         })
@@ -280,10 +292,22 @@ impl AndroidWindow {
     fn surface_config(&self) -> WgpuSurfaceConfig {
         WgpuSurfaceConfig {
             size: self.surface.size(),
-            transparent: false,
+            transparent: self.wants_transparency(),
             // Triple buffering avoids blocking `get_current_texture` during transitions.
             preferred_present_mode: Some(gpui_renderer_wgpu::wgpu::PresentMode::Mailbox),
         }
+    }
+
+    /// Whether the swapchain should carry alpha: only on a Quest, and only
+    /// while Sonora asks for a see-through background. Everywhere else the
+    /// panel stays opaque, so a platform that ignores the alpha degrades to
+    /// exactly the old look.
+    fn wants_transparency(&self) -> bool {
+        self.transparency_allowed
+            && matches!(
+                self.background_appearance.get(),
+                WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
+            )
     }
 
     fn ensure_renderer(&self) {
@@ -532,9 +556,7 @@ impl AndroidWindow {
                 .unwrap_or_default();
             let current_utf16: Vec<u16> = current.encode_utf16().collect();
             let new_utf16: Vec<u16> = text.encode_utf16().collect();
-            log::info!(
-                "android text: native={text:?} sel={start}..{end} current={current:?}"
-            );
+            log::info!("android text: native={text:?} sel={start}..{end} current={current:?}");
 
             if current_utf16 == new_utf16 {
                 Action::SelectionOnly
@@ -552,24 +574,28 @@ impl AndroidWindow {
                     suffix += 1;
                 }
                 let removed = current_utf16.len() - prefix - suffix;
-                let inserted = String::from_utf16(
-                    &new_utf16[prefix..new_utf16.len() - suffix],
-                )
-                .unwrap_or_default();
+                let inserted = String::from_utf16(&new_utf16[prefix..new_utf16.len() - suffix])
+                    .unwrap_or_default();
 
                 if removed > 0 && inserted.is_empty() && prefix == new_utf16.len() {
-                    Action::Backspaces { prefix, count: removed }
+                    Action::Backspaces {
+                        prefix,
+                        count: removed,
+                    }
                 } else {
                     Action::Replace(Some(prefix..prefix + removed), inserted)
                 }
             }
         };
 
-        log::info!("android text: action={}", match &action {
-            Action::Replace(range, inserted) => format!("replace {range:?} {inserted:?}"),
-            Action::Backspaces { prefix, count } => format!("backspaces {prefix}..{count}"),
-            Action::SelectionOnly => "selection only".to_string(),
-        });
+        log::info!(
+            "android text: action={}",
+            match &action {
+                Action::Replace(range, inserted) => format!("replace {range:?} {inserted:?}"),
+                Action::Backspaces { prefix, count } => format!("backspaces {prefix}..{count}"),
+                Action::SelectionOnly => "selection only".to_string(),
+            }
+        );
         match action {
             Action::Replace(range, inserted) => {
                 if let Some(handler) = self.input_handler.borrow_mut().as_mut() {
@@ -736,13 +762,30 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        match self.transparency_allowed {
+            true => self.background_appearance.get(),
+            false => WindowBackgroundAppearance::Opaque,
+        }
     }
 
-    fn set_background_appearance(&self, _appearance: WindowBackgroundAppearance) {
-        // Android composites through SurfaceFlinger; there is no window background to set.
-        // The fork's backdrop blur is implemented as a layer filter, not a compositor hint,
-        // so this stays inert and blur still works.
+    fn set_background_appearance(&self, appearance: WindowBackgroundAppearance) {
+        // Sonora already draws its root background with the setting's alpha;
+        // what was missing is the swapchain carrying that alpha to the
+        // compositor. On a Quest the panel can then show what is behind it.
+        // Blur is not wired here: a blurred ask still gets plain alpha, and
+        // any backdrop blur is the shell's to add.
+        if self.background_appearance.replace(appearance) == appearance {
+            return;
+        }
+        let transparent = self.wants_transparency();
+        log::info!(
+            "android background: appearance={appearance:?} quest={} transparent={transparent}",
+            self.transparency_allowed
+        );
+        if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+            renderer.update_transparency(transparent);
+        }
+        self.schedule_frame();
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {

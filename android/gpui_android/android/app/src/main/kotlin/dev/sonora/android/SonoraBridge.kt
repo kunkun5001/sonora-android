@@ -429,6 +429,14 @@ class SonoraBridge(
         return named?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL ?: "Sonora"
     }
 
+    /**
+     * Whether this device is a Meta Quest, as Rust reads it: 1 for Quest, 0
+     * otherwise. Only there may the window carry alpha, so the panel can
+     * show the room behind Sonora; on a phone the same wiring would expose
+     * the app behind it, which the transparency setting never promised.
+     */
+    fun isQuest(): Int = if (isQuestDevice(context)) 1 else 0
+
     fun density(): Float = context.resources.displayMetrics.density
     fun refreshRate(): Float = surfaceView.display?.refreshRate ?: 60f
     /**
@@ -603,6 +611,23 @@ class SonoraBridge(
     private external fun nativeFrame()
 
     companion object {
+        /**
+         * Quest detection from the build identity and system features.
+         * Horizon OS reports an Oculus/Meta brand and a Quest model; the
+         * hand-tracking and VR head-tracking features back that up on units
+         * whose build strings differ. Any one signal is enough, and no
+         * phone carries any of them.
+         */
+        fun isQuestDevice(context: Context): Boolean {
+            val identity = listOf(Build.MANUFACTURER, Build.BRAND, Build.MODEL, Build.DEVICE)
+                .joinToString(" ")
+                .lowercase()
+            if ("oculus" in identity || "quest" in identity) return true
+            val features = context.packageManager
+            return features.hasSystemFeature("oculus.software.handtracking") ||
+                features.hasSystemFeature("android.hardware.vr.headtracking")
+        }
+
         private const val LONG_PRESS_MS = 450L
         private const val LONG_PRESS_SLOP_PX = 48f
 
