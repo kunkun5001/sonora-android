@@ -313,7 +313,7 @@ impl AndroidWindow {
         match self.background_appearance.get() {
             WindowBackgroundAppearance::Blurred => true,
             WindowBackgroundAppearance::Transparent => self.transparency_allowed,
-            WindowBackgroundAppearance::Opaque => false,
+            _ => false,
         }
     }
 
