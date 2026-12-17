@@ -8,7 +8,6 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
@@ -24,21 +23,26 @@ import android.widget.TextView
  * it appears at the top center showing the cover, title and artist for a few
  * seconds when the track changes, then removes itself.
  *
- * It must never stay up. Horizon OS has a single input focus, and on device a
- * persistent `TYPE_APPLICATION_OVERLAY` window took that focus away from the
- * immersive app underneath even with FLAG_NOT_FOCUSABLE and FLAG_NOT_TOUCHABLE
- * set: the app kept rendering but no controller input reached it, and ordinary
- * panels disappeared. So the window exists only briefly around a track change
- * and always removes itself on a timer, which bounds any focus loss to those
- * few seconds and guarantees recovery without adb. The first track described
- * after process start never shows it, so launching Sonora cannot pop it up.
+ * The window is a `TYPE_ACCESSIBILITY_OVERLAY` hosted by
+ * [SonoraOverlayService]. The plain `TYPE_APPLICATION_OVERLAY` route took
+ * Horizon OS's single input focus away from the immersive app underneath on
+ * device, even with FLAG_NOT_FOCUSABLE and FLAG_NOT_TOUCHABLE set: the app
+ * kept rendering but no controller input reached it. An accessibility
+ * overlay is the remaining public window type meant to float over other apps
+ * without being an input target; whether Quest's shell honors that is what
+ * this spike measures. There is deliberately no SYSTEM_ALERT_WINDOW
+ * fallback, so the pill can never fall back to the focus-stealing window.
+ *
+ * Until that is confirmed on device the window still exists only briefly
+ * around a track change and always removes itself on a timer, which bounds
+ * any focus loss to those few seconds and guarantees recovery without adb.
+ * The first track described after process start never shows it, so launching
+ * Sonora cannot pop it up. If the accessibility service is not enabled,
+ * this quietly does nothing.
  *
  * Quest only for now. The same pill is meant to be reusable on a phone (shown
  * briefly on track change over the status area), but the phone behavior is a
- * later decision, so non-Quest devices never add the window. Drawing over other
- * apps needs the SYSTEM_ALERT_WINDOW app-op, granted once over adb
- * (`appops set --uid dev.sonora.android SYSTEM_ALERT_WINDOW allow`); without it
- * this quietly does nothing.
+ * later decision, so non-Quest devices never add the window.
  *
  * State arrives from [SonoraMedia], which already holds the title, artist, cover
  * and playback state Rust publishes for the notification.
@@ -56,7 +60,8 @@ object SonoraOverlay {
     private var coverView: ImageView? = null
     private var titleView: TextView? = null
     private var artistView: TextView? = null
-    private var loggedNoPermission = false
+    private var service: SonoraOverlayService? = null
+    private var loggedNoService = false
 
     private var trackKey: String? = null
     private var title: String? = null
@@ -68,6 +73,24 @@ object SonoraOverlay {
     private var seenFirstTrack = false
 
     private val autoHide = Runnable { hide() }
+
+    /** The accessibility service connected; it can now host the pill window. */
+    fun attachService(service: SonoraOverlayService) {
+        handler.post {
+            this.service = service
+            loggedNoService = false
+        }
+    }
+
+    /** The accessibility service went away; the pill window goes with it. */
+    fun detachService(service: SonoraOverlayService) {
+        handler.post {
+            if (this.service === service) {
+                this.service = null
+                hide()
+            }
+        }
+    }
 
     /** The track on show changed (or was re-described). Called from [SonoraMedia]. */
     fun onTrack(
@@ -122,16 +145,17 @@ object SonoraOverlay {
             hide()
             return
         }
-        if (!Settings.canDrawOverlays(context)) {
-            if (!loggedNoPermission) {
-                loggedNoPermission = true
-                Log.i(TAG, "overlay permission not granted; pill stays hidden")
+        val host = service
+        if (host == null) {
+            if (!loggedNoService) {
+                loggedNoService = true
+                Log.i(TAG, "accessibility overlay service not enabled; pill stays hidden")
             }
             hide()
             return
         }
-        loggedNoPermission = false
-        ensureView(context)
+        loggedNoService = false
+        ensureView(host)
         titleView?.text = title ?: ""
         artistView?.text = artist ?: ""
         artistView?.visibility = if (artist.isNullOrBlank()) View.GONE else View.VISIBLE
@@ -213,7 +237,7 @@ object SonoraOverlay {
         val layout = WindowManager.LayoutParams(
             dp(PILL_WIDTH_DP),
             dp(56),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
