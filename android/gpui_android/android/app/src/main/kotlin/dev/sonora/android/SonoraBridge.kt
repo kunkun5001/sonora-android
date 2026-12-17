@@ -22,6 +22,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -436,6 +437,36 @@ class SonoraBridge(
      * the app behind it, which the transparency setting never promised.
      */
     fun isQuest(): Int = if (isQuestDevice(context)) 1 else 0
+
+    /**
+     * Whether the platform can blur what is behind Sonora's window: 1 when
+     * Android 12+'s cross-window blur is available and enabled, else 0.
+     * Horizon OS may report either way; where it says no, the blur setting
+     * stays hidden and a blurred ask degrades to plain transparency.
+     */
+    fun backgroundBlurSupported(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
+        val manager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        return if (manager?.isCrossWindowBlurEnabled == true) 1 else 0
+    }
+
+    /** Asks the compositor to blur behind the window, or stops asking. */
+    fun setBackgroundBlur(radius: Int) {
+        handler.post {
+            val activity = context as? android.app.Activity ?: return@post
+            val window = activity.window
+            val attributes = window.attributes
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                attributes.blurBehindRadius = radius
+            }
+            if (radius > 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            }
+            window.attributes = attributes
+        }
+    }
 
     fun density(): Float = context.resources.displayMetrics.density
     fun refreshRate(): Float = surfaceView.display?.refreshRate ?: 60f

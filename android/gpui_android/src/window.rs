@@ -42,6 +42,10 @@ use crate::display::AndroidDisplay;
 use crate::input::TouchRouter;
 use crate::surface::SurfaceState;
 
+/// How hard the compositor blurs behind a blurred window, in dp. In the
+/// range desktop Sonora's own backdrop blur reads at.
+const BLUR_BEHIND_DP: f32 = 32.;
+
 /// A cloneable copy of the current `ANativeWindow` pointer, for `WgpuRenderer`'s
 /// `HasWindowHandle + Clone + Send + Sync` bound. The pointer is owned by `SurfaceState`;
 /// the renderer is always dropped or unconfigured before that reference is released.
@@ -303,11 +307,14 @@ impl AndroidWindow {
     /// panel stays opaque, so a platform that ignores the alpha degrades to
     /// exactly the old look.
     fn wants_transparency(&self) -> bool {
-        self.transparency_allowed
-            && matches!(
-                self.background_appearance.get(),
-                WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
-            )
+        // Plain transparency is Quest-only, but a blurred window needs its
+        // alpha on a phone too: the blur sits behind the window, and only
+        // the see-through parts of Sonora's background show it.
+        match self.background_appearance.get() {
+            WindowBackgroundAppearance::Blurred => true,
+            WindowBackgroundAppearance::Transparent => self.transparency_allowed,
+            WindowBackgroundAppearance::Opaque => false,
+        }
     }
 
     fn ensure_renderer(&self) {
@@ -762,21 +769,35 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        match self.transparency_allowed {
-            true => self.background_appearance.get(),
-            false => WindowBackgroundAppearance::Opaque,
+        match self.background_appearance.get() {
+            WindowBackgroundAppearance::Transparent if !self.transparency_allowed => {
+                WindowBackgroundAppearance::Opaque
+            }
+            appearance => appearance,
         }
+    }
+
+    fn is_background_blur_supported(&self) -> bool {
+        crate::java::background_blur_supported()
     }
 
     fn set_background_appearance(&self, appearance: WindowBackgroundAppearance) {
         // Sonora already draws its root background with the setting's alpha;
         // what was missing is the swapchain carrying that alpha to the
         // compositor. On a Quest the panel can then show what is behind it.
-        // Blur is not wired here: a blurred ask still gets plain alpha, and
-        // any backdrop blur is the shell's to add.
+        // A blurred ask also sets the window's blur-behind radius, so the
+        // compositor frosts what shows through; where cross-window blur is
+        // unavailable that ask degrades to the plain alpha.
         if self.background_appearance.replace(appearance) == appearance {
             return;
         }
+        let blur_radius = match appearance {
+            WindowBackgroundAppearance::Blurred => {
+                (BLUR_BEHIND_DP * *self.scale_factor.borrow()) as i32
+            }
+            _ => 0,
+        };
+        crate::java::set_background_blur(blur_radius);
         let transparent = self.wants_transparency();
         log::info!(
             "android background: appearance={appearance:?} quest={} transparent={transparent}",

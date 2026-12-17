@@ -48,14 +48,12 @@ class MainActivity : ComponentActivity() {
         }
 
         surfaceView = SurfaceView(this)
-        if (SonoraBridge.isQuestDevice(this)) {
-            // A translucent format keeps the layer's alpha instead of
-            // stamping it opaque, so the Quest panel can show what is
-            // behind Sonora when the window transparency setting thins
-            // its background. Phones keep the opaque default: there the
-            // same alpha would expose the app behind Sonora.
-            surfaceView.holder.setFormat(PixelFormat.TRANSLUCENT)
-        }
+        // A translucent format keeps the layer's alpha instead of stamping
+        // it opaque, so what is behind Sonora can show through when the
+        // window transparency or window blur setting thins its background.
+        // Rust keeps the swapchain opaque unless one of those asks, so the
+        // format alone changes nothing on a phone.
+        surfaceView.holder.setFormat(PixelFormat.TRANSLUCENT)
         // Sonora draws everything into the SurfaceView. Android's IME can only talk to a real
         // text editor, so a 1x1 transparent EditText sits on top and relays its text back to
         // GPUI's focused input handler.

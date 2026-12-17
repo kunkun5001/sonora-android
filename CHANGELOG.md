@@ -9,7 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
 - On Quest, the window transparency setting can show the room behind Sonora.
+- Android and Quest offer the window blur where the platform can blur behind
+  the window.
 - Android offers SoundCloud, Jellyfin and Plex alongside the other services.
 - Pull the portrait player's cover down to fold it into the mini player; it shrinks
   toward the mini player under the finger as it goes.
