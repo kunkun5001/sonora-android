@@ -148,8 +148,17 @@ pub(crate) fn preview_track(
 /// column — the cover `side` across, then the title and artist at the meta
 /// row's own sizes and gaps, centred — so the incoming page lines up with
 /// the one it replaces instead of floating beside it as a smaller card.
-/// The mini player sets its own row-sized version in the row's slot.
-pub(crate) fn preview_card(track: &music::Track, side: Pixels, cx: &App) -> impl IntoElement {
+/// `cover` is the large artwork the caller sized up for the page; the
+/// track's own thumbnail would show its pixels at this size, and the page
+/// landing in place would then sharpen as the playing cover's large layer
+/// fades in over it. The mini player sets its own row-sized version in
+/// the row's slot.
+pub(crate) fn preview_card(
+    track: &music::Track,
+    cover: Option<SharedString>,
+    side: Pixels,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .flex()
@@ -157,7 +166,7 @@ pub(crate) fn preview_card(track: &music::Track, side: Pixels, cx: &App) -> impl
         .items_center()
         .gap_5()
         .w(side)
-        .child(Artwork::new(track.cover.clone()).size(side))
+        .child(Artwork::new(cover).size(side))
         .child(
             div()
                 .flex()

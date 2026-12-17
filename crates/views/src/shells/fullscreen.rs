@@ -2359,6 +2359,14 @@ impl Render for FullscreenView {
                 return None;
             }
             let track = preview_track(&self.playback, forward, cx)?;
+            // The page draws the cover at the playing cover's size, so it
+            // takes the large artwork, not the track's list thumbnail.
+            let art = self
+                .cover
+                .read(cx)
+                .large_for_track(&track, cx)
+                .map(SharedString::from)
+                .or_else(|| track.cover.clone().map(SharedString::from));
             let cover = self.cover_bounds.get();
             if cover.size.width <= Pixels::ZERO {
                 return None;
@@ -2378,7 +2386,7 @@ impl Render for FullscreenView {
                     .left(left)
                     .top(top)
                     .opacity(preview_opacity(offset))
-                    .child(preview_card(&track, cover.size.width, cx))
+                    .child(preview_card(&track, art, cover.size.width, cx))
                     .into_any_element(),
             )
         });

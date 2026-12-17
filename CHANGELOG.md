@@ -38,6 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The sideways swipe preview travels beside the playing track like a
   carousel page, never over it.
+- The swipe preview's cover is sharp at fullscreen size, and its mini
+  title lines up with the playing track's.
 - Swiping the portrait mini player up works with a finger, not just a mouse.
 - Android no longer crashes on a slow start while something is playing.
 - Android no longer stops a few times right after an update.

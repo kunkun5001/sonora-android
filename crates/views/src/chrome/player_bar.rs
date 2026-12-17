@@ -715,17 +715,29 @@ impl PlayerBar {
                         .min_w_0()
                         .child(Artwork::new(track.cover.clone()).size(cover))
                         .child(
+                            // The playing block's own line spacing, so the
+                            // preview's title and artist stand exactly where
+                            // they will once this page lands in its place.
                             div()
                                 .flex()
                                 .flex_1()
                                 .flex_col()
+                                .line_height(gpui::relative(ui::STACKED_LEADING))
                                 .gap_1p5()
+                                .justify_center()
                                 .min_w_0()
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .h(theme.text(ui::Text::Body) * ui::STACKED_LEADING)
                                         .min_w_0()
-                                        .truncate()
-                                        .child(SharedString::from(track.name.clone())),
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(SharedString::from(track.name.clone())),
+                                        ),
                                 )
                                 .child(
                                     div()

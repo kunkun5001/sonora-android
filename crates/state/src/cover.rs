@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{Context, Entity, Task};
+use gpui::{App, Context, Entity, Task};
 use music::{CoverSize, ItemId, MusicApi};
 
 use crate::{Io, Playback, Session, SessionEvent, Shelf, join};
@@ -73,6 +73,38 @@ impl Cover {
         self.large
             .as_deref()
             .filter(|_| self.album.as_ref() == Some(album))
+    }
+
+    /// The large artwork of a track that is not the shown one, for a surface
+    /// that draws it big before it plays, as the sideways swipe's preview
+    /// page does. Sized up from the track's own thumbnail where the
+    /// provider allows, else the album's art when an earlier play already
+    /// loaded it; `None` leaves the caller the thumbnail until the track
+    /// plays and [`Cover::follow`] loads the rest.
+    pub fn large_for_track(&self, track: &music::Track, cx: &App) -> Option<String> {
+        let shelf = match (&track.album_id, &track.id) {
+            (Some(album), _) => Shelf::of(album),
+            (None, Some(id)) => Shelf::of_track(id),
+            (None, None) => return None,
+        };
+        let derived = self
+            .session
+            .read(cx)
+            .client_of(shelf)
+            .and_then(|client| client.cover_at(track.cover.as_deref()?, CoverSize::Large));
+        derived.or_else(|| {
+            track
+                .album_id
+                .as_ref()
+                .and_then(|album| self.large_for(album).map(str::to_owned))
+                .or_else(|| {
+                    track
+                        .album_id
+                        .as_ref()
+                        .and_then(|album| self.cache.get(album))
+                        .map(|art| art.large.clone())
+                })
+        })
     }
 
     /// The full-resolution artwork for a cover that fills the screen, only when it belongs to
