@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="sonora_overlay_service_description">Shows a small now-playing pill over other apps when the track changes. It reads no screen content.</string>
-</resources>
