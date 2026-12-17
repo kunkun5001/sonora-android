@@ -72,19 +72,5 @@
         <service
             android:name=".SignInService"
             android:exported="false" />
-
-        <!-- Hosts the display-only now-playing pill as an accessibility
-             overlay (Quest spike). Observes nothing; enabled once over adb. -->
-        <service
-            android:name=".SonoraOverlayService"
-            android:exported="true"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/sonora_overlay_service" />
-        </service>
     </application>
 </manifest>
