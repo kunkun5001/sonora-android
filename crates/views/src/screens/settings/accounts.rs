@@ -583,6 +583,7 @@ impl SettingsView {
         };
 
         let modal = Modal::new("settings-subsonic-library", t!("settings-subsonic-library"))
+            .sheet()
             .w(px(420.))
             .close_button()
             .child(body);
@@ -1312,6 +1313,7 @@ impl SettingsView {
             "settings-sign-in-prompt",
             t!("login-choose-title", provider = provider),
         )
+        .sheet()
         .w(px(420.))
         .close_button()
         .detail(t!("login-choose-detail", provider = provider))
@@ -1414,6 +1416,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         Modal::new("settings-code-prompt", t!("login-device-code", url = &url))
+            .sheet()
             .w(px(420.))
             .close_button()
             .detail(t!("login-authorizing"))

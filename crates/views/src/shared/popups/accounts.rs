@@ -70,6 +70,7 @@ impl RenderOnce for AccountPicker {
         let dismissed = cancel.clone();
 
         Modal::new("account-picker", title)
+            .sheet()
             .w(px(440.))
             .detail(detail)
             .child(div().flex().flex_col().gap_2().children({

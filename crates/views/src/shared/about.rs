@@ -123,6 +123,7 @@ pub(crate) fn about_modal(
     let biography = biography.filter(|biography| !biography.is_empty());
 
     Modal::new("artist-about-dialog", t!("artist-about"))
+        .sheet()
         .w(theme.metrics.cover * DIALOG)
         .detail(name)
         .map(|modal| match biography {

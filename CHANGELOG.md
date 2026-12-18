@@ -35,6 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beside its title instead.
 - A portrait sheet's submenus open as a page inside the sheet, with a back row.
 - Right-click and long-press menus rise as a bottom sheet in portrait.
+- Portrait pickers and popovers rise as a bottom sheet, and so do dialogs
+  with nothing to type into.
 - The portrait mini player's heart and play button stand together at its
   right end, a step larger than the bar's.
 

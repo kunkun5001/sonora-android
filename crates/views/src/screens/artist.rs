@@ -1057,6 +1057,7 @@ impl ArtistView {
             });
         Some(
             Modal::new("artist-favorites-dialog", t!("artist-favorite-songs"))
+                .sheet()
                 .w(cx.theme().metrics.cover * FAVORITES_WIDTH)
                 .child(rows)
                 .when(count == 0, |modal| {

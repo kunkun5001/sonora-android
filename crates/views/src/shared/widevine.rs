@@ -97,6 +97,7 @@ impl Render for WidevinePrompt {
         };
 
         Modal::new("widevine-prompt", t!("settings-widevine"))
+            .sheet()
             .focus(self.focus.handle())
             .detail(detail)
             .when_some(license, |modal, license| {

@@ -219,6 +219,7 @@ impl Render for Confirm {
         let destructive = pending.kind.destructive();
 
         Modal::new("confirm-remove", title)
+            .sheet()
             .focus(self.focus.handle())
             .detail(detail)
             .action(
