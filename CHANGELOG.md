@@ -37,11 +37,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Right-click and long-press menus rise as a bottom sheet in portrait.
 - Portrait pickers and popovers rise as a bottom sheet, and so do dialogs
   with nothing to type into.
+- An album page lists its tracks in the album's own order, with no column
+  head or sort to change it; playlists keep theirs.
 - The portrait mini player's heart and play button stand together at its
   right end, a step larger than the bar's.
 
 ### Fixed
 
+- A filter's range slider answers a finger drag inside the portrait sheet,
+  instead of the sheet scrolling under it.
 - The sideways swipe preview travels beside the playing track like a
   carousel page, never over it.
 - The swipe preview's cover is sharp at fullscreen size, and its mini

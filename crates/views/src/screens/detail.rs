@@ -189,7 +189,12 @@ impl DetailView {
                 }
             });
             let source = source.table(cx.weak_entity());
-            let mut delegate = TableDelegate::new(source, width, cx).with_column_menu(&PINNED);
+            // An album's tracks stand in the album's own order, so its table has no head
+            // to sort by and no sorting to restore. A playlist keeps both.
+            let mut delegate = match section == "album" {
+                true => TableDelegate::new(source, width, cx).without_head(cx),
+                false => TableDelegate::new(source, width, cx).with_column_menu(&PINNED),
+            };
             delegate.set_layout(saved, cx);
             TableState::new(delegate, cx).follow(&scrollbar, cx)
         });
@@ -1033,24 +1038,26 @@ impl Tooled for DetailView {
         let sifted = self.me.clone();
         let sorted = self.me.clone();
 
-        vec![
-            tools::filters(
-                &self.popovers,
-                &self.sliders,
-                self.table.filters(cx),
-                move |change, cx| {
-                    sifted.update(cx, |view, cx| view.sift(change, cx)).ok();
-                },
-                cx,
-            ),
-            tools::sorts(
+        let mut tools = vec![tools::filters(
+            &self.popovers,
+            &self.sliders,
+            self.table.filters(cx),
+            move |change, cx| {
+                sifted.update(cx, |view, cx| view.sift(change, cx)).ok();
+            },
+            cx,
+        )];
+        // An album keeps its own order, so it offers no sort to change it with.
+        if self.section != "album" {
+            tools.push(tools::sorts(
                 &self.popovers,
                 self.sorts(cx),
                 move |key, cx| {
                     sorted.update(cx, |view, cx| view.set_sort(key, cx)).ok();
                 },
                 cx,
-            ),
-        ]
+            ));
+        }
+        tools
     }
 }

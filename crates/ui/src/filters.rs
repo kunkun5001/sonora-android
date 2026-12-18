@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Div, DragMoveEvent, ElementId, Empty, Hsla, MouseButton, MouseDownEvent, Pixels,
-    Render, SharedString, Stateful, StyleRefinement, Window, canvas, div, px, relative,
+    App, Bounds, DispatchPhase, Div, DragMoveEvent, ElementId, Empty, Hsla, MouseButton,
+    MouseDownEvent, Pixels, Render, SharedString, Stateful, StyleRefinement, TouchDragEvent,
+    TouchPhase, Window, canvas, div, px, relative,
 };
 
 use i18n::t;
@@ -14,7 +15,15 @@ use crate::theme::ActiveTheme as _;
 use crate::time::clock;
 
 const TRACK: f32 = 0.5;
+// Touch needs a bigger target than a mouse, as the seek scrubber's does: on Android and
+// iOS the thumb and the hit strip grow so a finger can take hold of a handle.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const THUMB: f32 = 2.5;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const THUMB: f32 = 1.5;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const HIT: f32 = 5.;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const HIT: f32 = 2.;
 /// How far one screen reader step moves a handle of a range without stops, as a share of its
 /// length.
@@ -170,6 +179,10 @@ pub struct RangeState {
     id: SharedString,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     active: Rc<Cell<Handle>>,
+    /// Whether this scrubber claimed the touch drag now in progress. Every scrubber
+    /// hears every touch drag, so only the one the touch started on may answer its
+    /// moves, as with the seek scrubber.
+    touch_claimed: Rc<Cell<bool>>,
 }
 
 impl RangeState {
@@ -178,6 +191,7 @@ impl RangeState {
             id: id.into(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             active: Rc::new(Cell::new(Handle::Low)),
+            touch_claimed: Rc::new(Cell::new(false)),
         }
     }
 
@@ -198,6 +212,7 @@ pub struct RangeScrubber {
     id: SharedString,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     active: Rc<Cell<Handle>>,
+    touch_claimed: Rc<Cell<bool>>,
     value: (f32, f32),
     stops: Rc<[f32]>,
     filled: Hsla,
@@ -218,6 +233,7 @@ impl RangeScrubber {
             id: state.id.clone(),
             bounds: state.bounds.clone(),
             active: state.active.clone(),
+            touch_claimed: state.touch_claimed.clone(),
             value: (value.0.clamp(0., 1.), value.1.clamp(0., 1.)),
             stops: Rc::from(Vec::new()),
             filled: gpui::white(),
@@ -281,6 +297,7 @@ impl RenderOnce for RangeScrubber {
             id,
             bounds,
             active,
+            touch_claimed,
             value,
             stops,
             filled,
@@ -296,6 +313,7 @@ impl RenderOnce for RangeScrubber {
             id: id.clone(),
             bounds: bounds.clone(),
             active,
+            touch_claimed,
         });
         let on_change = on_change.map(Rc::new);
 
@@ -317,6 +335,7 @@ impl RenderOnce for RangeScrubber {
         };
 
         let dragged = {
+            let state = state.clone();
             let on_change = on_change.clone();
             let mine = id.clone();
             let stops = stops.clone();
@@ -370,9 +389,66 @@ impl RenderOnce for RangeScrubber {
                 })
         };
 
+        // Touch does not become mouse drags: the gesture recognizer turns an unclaimed
+        // touch into a pan (scroll) and only synthesizes a tap at release, so a finger
+        // drag on a handle inside a scrolling sheet never moved it. Claim the touch
+        // drag when it starts on the strip and feed every phase through the same
+        // change the mouse path makes, so the handle follows the finger. This mirrors
+        // the seek scrubber's claim.
+        let paint_touch = {
+            let state = state.clone();
+            let on_change = on_change.clone();
+            let stops = stops.clone();
+            move |_: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                let state = state.clone();
+                let on_change = on_change.clone();
+                let stops = stops.clone();
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    match event.phase {
+                        TouchPhase::Started => {
+                            let claimed = state.bounds.get().contains(&event.start_position);
+                            state.touch_claimed.set(claimed);
+                            if !claimed {
+                                return;
+                            }
+                        }
+                        TouchPhase::Moved => {
+                            if !state.touch_claimed.get() {
+                                return;
+                            }
+                        }
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            if !state.touch_claimed.replace(false) {
+                                return;
+                            }
+                        }
+                    }
+                    window.prevent_default();
+                    if let Some(handler) = on_change.as_ref() {
+                        let share = snap(state.share_at(event.position.x, pad), &stops);
+                        let near = match event.phase {
+                            TouchPhase::Started => {
+                                match (share - value.0).abs() <= (share - value.1).abs() {
+                                    true => Handle::Low,
+                                    false => Handle::High,
+                                }
+                            }
+                            _ => state.active.get(),
+                        };
+                        state.active.set(near);
+                        handler(&clamped_against_other(value, near, share), window, cx);
+                    }
+                });
+            }
+        };
+
         let mut scrubber = base
             .role(gpui::accesskit::Role::Group)
             .when_some(name, |this, name| this.aria_label(name))
+            .relative()
             .flex()
             .items_center()
             .w_full()
@@ -408,12 +484,16 @@ impl RenderOnce for RangeScrubber {
                             )
                             .child(knob(Handle::Low, low_value))
                             .child(knob(Handle::High, high_value)),
-                    )
-                    .child(
-                        canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
                     ),
+            )
+            .child(
+                // The strip's own bounds, hit height and all, so a touch claim can
+                // tell a finger that landed on the scrubber from one that did not.
+                // Its width and left edge are the track's, which is all `share_at`
+                // reads.
+                canvas(move |b, _, _| bounds.set(b), paint_touch)
+                    .absolute()
+                    .size_full(),
             );
         scrubber.style().refine(&overrides);
         scrubber

@@ -477,6 +477,9 @@ pub struct TableDelegate<S: TableSource> {
     limit: Option<usize>,
     revision: u64,
     locked: Option<&'static [&'static str]>,
+    /// Whether the table stands without its head: no column titles and no sorting, for a
+    /// list whose order is the point, as an album's tracks are.
+    headless: bool,
 }
 
 impl<S: TableSource> TableDelegate<S> {
@@ -516,6 +519,7 @@ impl<S: TableSource> TableDelegate<S> {
             limit: None,
             revision: 0,
             locked: None,
+            headless: false,
         };
         delegate.reorder(cx);
         delegate
@@ -570,6 +574,23 @@ impl<S: TableSource> TableDelegate<S> {
     pub fn with_column_menu(mut self, locked: &'static [&'static str]) -> Self {
         self.locked = Some(locked);
         self
+    }
+
+    /// Drops the head and every way of sorting, so the rows keep the source's own order.
+    pub fn without_head(mut self, cx: &App) -> Self {
+        self.headless = true;
+        self.sort = None;
+        self.reorder(cx);
+        self.relayout(cx);
+        self
+    }
+
+    /// How tall the head stands, nothing for a table without one.
+    fn head_height(&self, metrics: Metrics) -> Pixels {
+        match self.headless {
+            true => Pixels::ZERO,
+            false => metrics.header,
+        }
     }
 
     pub fn with_sort(mut self, field: S::Field, direction: Sort, cx: &App) -> Self {
@@ -789,13 +810,22 @@ impl<S: TableSource> TableDelegate<S> {
 
     fn relayout(&mut self, cx: &App) {
         let blank: Vec<bool> = self.filled.iter().map(|filled| !filled).collect();
+        // A table without a head has no titles for its columns to fit.
+        let untitled;
+        let heads = match self.headless {
+            true => {
+                untitled = vec![Pixels::ZERO; self.heads.len()];
+                &untitled
+            }
+            false => &self.heads,
+        };
 
         self.columns = resolve(
             self.source.columns(),
             self.width.get(),
             cx.theme().metrics,
             &self.layout,
-            &self.heads,
+            heads,
             &blank,
             self.portrait,
         );
@@ -825,6 +855,12 @@ impl<S: TableSource> TableDelegate<S> {
     }
 
     pub fn set_sorting(&mut self, sorting: Option<Sorting>, cx: &App) {
+        // A headless table keeps its source's order whatever sorting it is handed, as a
+        // stored sort from before it lost its head would otherwise reorder it unseen.
+        let sorting = match self.headless {
+            true => None,
+            false => sorting,
+        };
         self.sort = sorting.and_then(|sorting| {
             let column = self
                 .source
@@ -899,6 +935,9 @@ impl<S: TableSource> TableDelegate<S> {
     /// The columns the rows can be sorted by. A column the source cannot sort by is left out,
     /// and one it sorts by without showing is offered all the same.
     pub fn sortables(&self, cx: &App) -> Vec<SortAxis> {
+        if self.headless {
+            return Vec::new();
+        }
         let active = self.sorting();
         self.source
             .columns()
@@ -1749,7 +1788,7 @@ impl<S: TableSource> TableState<S> {
     fn page_rows(&self, ahead: Pixels, window: &Window, cx: &App) -> usize {
         let metrics = cx.theme().metrics;
         let row = snapped(self.delegate.row_height(metrics), window);
-        let seen = self.seen(snapped(metrics.header, window), ahead);
+        let seen = self.seen(snapped(self.delegate.head_height(metrics), window), ahead);
         let band = seen.end - seen.start;
 
         ((band / row).floor() as usize).saturating_sub(1).max(1)
@@ -1775,7 +1814,7 @@ impl<S: TableSource> TableState<S> {
     fn in_view(&self, ahead: Pixels, window: &Window, cx: &App) -> Option<RangeInclusive<usize>> {
         let metrics = cx.theme().metrics;
         let row = snapped(self.delegate.row_height(metrics), window);
-        let head = snapped(metrics.header, window);
+        let head = snapped(self.delegate.head_height(metrics), window);
         let seen = self.seen(head, ahead);
         if seen.end <= seen.start {
             return None;
@@ -1835,7 +1874,7 @@ impl<S: TableSource> TableState<S> {
 
         let metrics = cx.theme().metrics;
         let row = snapped(self.delegate.row_height(metrics), window);
-        let head = snapped(metrics.header, window);
+        let head = snapped(self.delegate.head_height(metrics), window);
         let top = head + row * self.delegate.slot_of(display) as f32;
         let ahead = self.ahead(glided, cx);
         let seen = self.seen(head, ahead);
@@ -3086,7 +3125,7 @@ impl<S: TableSource> Render for TableState<S> {
 
         let metrics = cx.theme().metrics;
         let row = snapped(self.delegate.row_height(metrics), window);
-        let head = snapped(metrics.header, window);
+        let head = snapped(self.delegate.head_height(metrics), window);
         let placeholders = self.placeholders(row, cx);
         let height = self.height(head, row, self.delegate.slots().max(placeholders));
         let pinned = snapped(self.viewport.top.clamp(Pixels::ZERO, height - head), window);
@@ -3235,20 +3274,22 @@ impl<S: TableSource> Render for TableState<S> {
                     ),
             )
             // The head blocks the pointer from the scroller behind it, so it starts the
-            // scroller's middle-button auto-scroll itself.
-            .child(
-                div()
-                    .block_mouse_except_scroll()
-                    .when_some(self.bar.clone(), |this, bar| this.middle_scroll(&bar))
-                    .absolute()
-                    .top(pinned)
-                    .left_0()
-                    .w_full()
-                    .when_some(backdrop, |this, backdrop| this.bg(backdrop))
-                    .rounded_tl(top.top_left)
-                    .rounded_tr(top.top_right)
-                    .child(self.head_view(head, top, frosted, cx)),
-            )
+            // scroller's middle-button auto-scroll itself. A headless table draws none.
+            .when(!self.delegate.headless, |this| {
+                this.child(
+                    div()
+                        .block_mouse_except_scroll()
+                        .when_some(self.bar.clone(), |this, bar| this.middle_scroll(&bar))
+                        .absolute()
+                        .top(pinned)
+                        .left_0()
+                        .w_full()
+                        .when_some(backdrop, |this, backdrop| this.bg(backdrop))
+                        .rounded_tl(top.top_left)
+                        .rounded_tr(top.top_right)
+                        .child(self.head_view(head, top, frosted, cx)),
+                )
+            })
             .when_some(context_menu, |this, menu| this.child(menu))
             .when_some(column_menu, |this, menu| this.child(menu))
             .child(self.pulse.clone())
