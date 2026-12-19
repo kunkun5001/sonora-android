@@ -248,6 +248,11 @@ pub struct Downloads {
     unsealing: Option<Task<()>>,
     /// Whether that pass is owed after a sign-in, once there is an engine to run it through.
     unsealed: bool,
+    /// Whether the finished downloads have been checked against the files the engine
+    /// actually holds since this provider's list was read.
+    checked: bool,
+    /// Whether this provider's list has been read back from disk.
+    restored: bool,
     /// Downloaded playlists waiting to be listed again, in the order they were asked for.
     owed: VecDeque<ItemId>,
     /// Lists the owed playlists one after another and catches each download up with it.
@@ -303,6 +308,7 @@ impl Downloads {
         .detach();
         // The streaming engine starts a moment after sign-in, and the queue waits for it.
         cx.observe(&playback, |this, _, cx| {
+            this.verify(cx);
             this.pump(cx);
             this.unseal(cx);
         })
@@ -358,6 +364,8 @@ impl Downloads {
             restore: None,
             unsealing: None,
             unsealed: false,
+            checked: false,
+            restored: false,
             owed: VecDeque::new(),
             syncing: None,
             settling: None,
@@ -1480,11 +1488,13 @@ impl Downloads {
                     }
                     Err(error) => log::warn!("downloads: cannot read the list: {error:#}"),
                 }
+                this.restored = true;
                 this.unsealed = this
                     .session
                     .read(cx)
                     .features_of(Shelf::Streaming)
                     .has::<PlainDownloads>();
+                this.verify(cx);
                 this.unseal(cx);
                 this.pump(cx);
                 this.sync_due(cx);
@@ -1516,10 +1526,66 @@ impl Downloads {
         self.restore = None;
         self.unsealing = None;
         self.unsealed = false;
+        self.checked = false;
+        self.restored = false;
         self.owed.clear();
         self.syncing = None;
         self.settling = None;
         self.synced_at = None;
+        cx.emit(DownloadsChanged);
+        cx.notify();
+    }
+
+    /// Checks the finished downloads against the files the engine actually holds, once per
+    /// provider list, and puts any whose file is gone back in line. The list alone cannot
+    /// tell: a download sealed under a vault key that was lost, or a file removed behind
+    /// Sonora's back, still reads as done while nothing plays offline. It waits for the
+    /// list, an engine that downloads and an unlocked vault, since until then every sealed
+    /// download looks missing.
+    fn verify(&mut self, cx: &mut Context<Self>) {
+        if self.checked || !self.restored {
+            return;
+        }
+        let Some(provider) = self.provider else {
+            return;
+        };
+        if !self.session.read(cx).downloads() || !self.playback.read(cx).vault().unlocked() {
+            return;
+        }
+        let done = self
+            .tracks
+            .iter()
+            .filter(|(_, entry)| entry.done)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        // No engine is up to answer for a finished track yet, so wait for one.
+        if done
+            .first()
+            .is_some_and(|id| self.playback.read(cx).downloaded(id).is_none())
+        {
+            return;
+        }
+        let missing = done
+            .into_iter()
+            .filter(|id| self.playback.read(cx).downloaded(id) == Some(false))
+            .collect::<Vec<_>>();
+        self.checked = true;
+        if missing.is_empty() {
+            return;
+        }
+        log::warn!(
+            "downloads: {} finished downloads have no file, fetching them again",
+            missing.len()
+        );
+        for id in &missing {
+            if let Some(entry) = self.tracks.get_mut(id) {
+                entry.done = false;
+            }
+            if !self.running.contains_key(id) && !self.queue.contains(id) {
+                self.queue.push_back(id.clone());
+            }
+        }
+        self.write(move |store| store.undone(provider, &missing));
         cx.emit(DownloadsChanged);
         cx.notify();
     }
@@ -1664,6 +1730,17 @@ impl Store {
             "UPDATE downloads SET done = 1 WHERE provider = ? AND track_id = ?",
             params![provider, id],
         )?;
+        Ok(())
+    }
+
+    fn undone(&self, provider: &str, ids: &[String]) -> Result<()> {
+        let connection = self.open()?;
+        for id in ids {
+            connection.execute(
+                "UPDATE downloads SET done = 0 WHERE provider = ? AND track_id = ?",
+                params![provider, id],
+            )?;
+        }
         Ok(())
     }
 

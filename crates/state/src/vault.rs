@@ -24,15 +24,16 @@ const KEYCHAIN_USER: &str = "sonora";
 pub(crate) const CACHE_GB: u32 = 2;
 /// The bounds of that setting.
 pub const CACHE_GB_RANGE: (u32, u32) = (1, 64);
-/// What a keychain error says when the desktop has no Secret Service at all, rather than one
-/// that is locked, busy or declined. Only these count as having no keychain to ask. Inside
-/// Flatpak or Snap the keychain is reached through the Secret portal, which a desktop with no
-/// keyring behind it does not offer.
-const NO_SERVICE: [&str; 4] = [
+/// What a keychain error says when there is no keychain at all, rather than one that is
+/// locked, busy or declined. Only these count as having no keychain to ask. Inside Flatpak
+/// or Snap the keychain is reached through the Secret portal, which a desktop with no
+/// keyring behind it does not offer, and the Android backend has no keychain behind it.
+const NO_SERVICE: [&str; 5] = [
     "org.freedesktop.DBus.Error.ServiceUnknown",
     "org.freedesktop.DBus.Error.NameHasNoOwner",
     "address error",
     "`org.freedesktop.portal.Secret` was not found",
+    "no keychain on this platform",
 ];
 
 /// A size in gigabytes as the bytes the vault counts in.
@@ -96,19 +97,30 @@ async fn master(vault: &Arc<Vault>, cx: &mut AsyncApp) -> Result<Vec<u8>> {
 }
 
 /// Makes a new master key and stores it in the keychain when `keychain` allows, or in the key
-/// file. It refuses while any download is sealed, since those were sealed under a key that
-/// still exists somewhere and a new one would orphan them.
+/// file. With a keychain to ask it refuses while any download is sealed, since those were
+/// sealed under a key that still exists somewhere and a new one would orphan them. With no
+/// keychain at all the key could only ever have been the missing key file, so sealed tracks
+/// left behind are already unopenable and are removed rather than locking the vault for good.
 async fn fresh(vault: &Arc<Vault>, keychain: bool, cx: &mut AsyncApp) -> Result<Vec<u8>> {
     let sealed = {
         let vault = vault.clone();
         cx.background_spawn(async move { vault.holds_downloads() })
             .await
     };
-    if sealed {
+    if sealed && keychain {
         bail!(
             "no key was found, but downloads are sealed under one, so no key is made until it \
              is found or the downloads are removed"
         );
+    }
+    if sealed {
+        log::warn!(
+            "vault: downloads are sealed under a key that is gone, removing them so they \
+             can be downloaded again"
+        );
+        let vault = vault.clone();
+        cx.background_spawn(async move { vault.forget_sealed() })
+            .await;
     }
     let master = Vault::new_master()?;
     if keychain {

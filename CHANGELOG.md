@@ -44,6 +44,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Android downloads and cached tracks survive a restart and play offline.
 - A filter's range slider answers a finger drag inside the portrait sheet,
   instead of the sheet scrolling under it.
 - The sideways swipe preview travels beside the playing track like a

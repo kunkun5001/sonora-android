@@ -283,6 +283,26 @@ impl Vault {
         }
     }
 
+    /// Removes every sealed track, downloads and cache alike, for when the master key they
+    /// were sealed under is gone and none of them can ever open again. Plain downloads need
+    /// no key and stay.
+    pub fn forget_sealed(&self) {
+        self.forget();
+        let mut removed = 0usize;
+        for shelf in fs::read_dir(&self.pinned).into_iter().flatten().flatten() {
+            for item in fs::read_dir(shelf.path()).into_iter().flatten().flatten() {
+                if sealed_name(&item.file_name().to_string_lossy())
+                    && fs::remove_file(item.path()).is_ok()
+                {
+                    removed += 1;
+                }
+            }
+        }
+        if removed > 0 {
+            log::info!("vault: removed {removed} sealed downloads whose key is gone");
+        }
+    }
+
     fn base(&self, place: Place) -> &Path {
         match place {
             Place::Cache => &self.root,

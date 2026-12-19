@@ -3866,6 +3866,15 @@ impl Playback {
         }
     }
 
+    /// Whether the streaming engine actually holds a download of track `id`, or `None`
+    /// while there is no streaming engine to ask. The list of downloads can say a track is
+    /// in while its file is gone, so this is what tells the two apart.
+    pub fn downloaded(&self, id: &str) -> Option<bool> {
+        self.engine
+            .as_deref()
+            .map(|engine| engine.downloaded(&TrackId::Provider(id.to_owned())))
+    }
+
     /// Removes the download of a streaming track.
     pub fn discard(&self, id: &str) {
         if let Some(engine) = self.engine.as_deref() {
