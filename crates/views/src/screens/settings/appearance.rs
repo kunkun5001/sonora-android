@@ -478,14 +478,35 @@ impl SettingsView {
             let decoded = cx
                 .update(|cx| crate::chrome::wallpaper::decode_pick(path.clone(), room, cx))
                 .await;
-            this.update(cx, |this, cx| match decoded {
-                Ok(image) => {
-                    crate::chrome::wallpaper::hand_over(path.clone(), image, cx);
-                    this.set_background_image(Some(path), cx);
-                }
+            let image = match decoded {
+                Ok(image) => image,
                 Err(error) => {
                     log::warn!(
                         "settings: cannot show {} behind the window: {error}",
+                        path.display()
+                    );
+                    cx.update(|cx| {
+                        Toasts::show(Outcome::Failed, "toast-background-image-failed", cx)
+                    });
+                    return;
+                }
+            };
+            // The settings keep Sonora's own copy, never the picker's path, which may name a
+            // temporary file that is gone by the next restart.
+            let kept = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { crate::chrome::wallpaper::keep(&path) }
+                })
+                .await;
+            this.update(cx, |this, cx| match kept {
+                Ok(kept) => {
+                    crate::chrome::wallpaper::hand_over(kept.clone(), image, cx);
+                    this.set_background_image(Some(kept), cx);
+                }
+                Err(error) => {
+                    log::warn!(
+                        "settings: cannot keep {} as the background: {error}",
                         path.display()
                     );
                     Toasts::show(Outcome::Failed, "toast-background-image-failed", cx);
@@ -496,12 +517,19 @@ impl SettingsView {
     }
 
     /// Stores the background image and draws the theme again, since the window is thinned over
-    /// an image by the image's own transparency.
+    /// an image by the image's own transparency. The copy Sonora kept of the image it replaces
+    /// or removes is deleted with it; a path that is not Sonora's own copy is left alone.
     fn set_background_image(&mut self, image: Option<PathBuf>, cx: &mut Context<Self>) {
+        let replaced = self.settings.read(cx).background_image().map(PathBuf::from);
         let overrides = self.settings.update(cx, |settings, cx| {
-            settings.set_background_image(image, cx);
+            settings.set_background_image(image.clone(), cx);
             settings.theme_overrides()
         });
+        if let Some(replaced) = replaced
+            && Some(&replaced) != image.as_ref()
+        {
+            crate::chrome::wallpaper::forget(&replaced);
+        }
         Theme::set(self.look(cx), &overrides, cx);
         cx.notify();
     }
