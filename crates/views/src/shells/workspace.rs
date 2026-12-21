@@ -288,7 +288,12 @@ impl Workspace {
         if delta.x.abs() > delta.y.abs() {
             return;
         }
-        self.chrome_scroll += delta.y / px(1.);
+        // Gather only towards the next fold or unfold: scroll past the
+        // threshold in the direction the chrome already stands must not
+        // pile up, or the way back would have to unwind all of it first
+        // and the fold would only ever work once.
+        self.chrome_scroll = (self.chrome_scroll + delta.y / px(1.))
+            .clamp(-CHROME_HIDE_AFTER - 12., CHROME_SHOW_AFTER + 4.);
         let hidden = match self.chrome_hidden {
             false if self.chrome_scroll < -CHROME_HIDE_AFTER => Some(true),
             true if self.chrome_scroll > CHROME_SHOW_AFTER => Some(false),

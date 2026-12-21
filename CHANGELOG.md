@@ -29,8 +29,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- In portrait, scrolling down folds the bottom tabs, library chips and the
-  refresh and account buttons away; scrolling up brings them back.
+- In portrait, scrolling down folds the title bar, bottom tabs and library
+  chips away; scrolling up brings them back.
 - The portrait library chips along the top of the page are larger.
 - Artist names in portrait track lists are plain text, not links, and a long press on
   one opens the track's menu. Album names in portrait search results are plain too.
