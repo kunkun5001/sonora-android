@@ -89,6 +89,7 @@ player-from-playlist = Playing from playlist
 player-from-artist = Playing from artist
 player-from-radio = Playing from radio
 player-from-library = Playing from library
+player-from-station = Playing from station
 fullscreen-panels = Now playing views
 
 # play button
@@ -191,3 +192,11 @@ likers-more = Liked by { $first }, { $second } and { $others ->
     [one] one more you follow
    *[other] { $others } more you follow
 }
+
+mini-player-title = Sonora mini player
+mini-player-new = Open mini player
+mini-player-main = Show main window
+
+# the audio stream, as volume mixers list it
+output-stream-track = Sonora · { $title } - { $artists }
+output-stream-title = Sonora · { $title }

@@ -188,7 +188,8 @@ pub fn run() {
             Arc::new(lyric_sources::unison::Unison::new(lyrics_http.clone())),
             Arc::new(lyric_sources::lrclib::LrcLib::new(lyrics_http.clone())),
             Arc::new(lyric_sources::kugou::Kugou::new(lyrics_http.clone())),
-            Arc::new(lyric_sources::netease::NetEase::new(lyrics_http)),
+            Arc::new(lyric_sources::netease::NetEase::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::genius::Genius::new(lyrics_http)),
         ];
 
         state::init(cx, io, database, providers, local_provider, lyrics);

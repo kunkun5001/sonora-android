@@ -435,6 +435,7 @@ settings-lyrics-provider-lrc-red = lrc.red
 settings-lyrics-provider-lrclib = LRCLIB
 settings-lyrics-provider-kugou = Kugou
 settings-lyrics-provider-netease = NetEase
+settings-lyrics-provider-genius = Genius
 settings-romanization-cyrillic = キリル文字
 settings-romanization-greek = ギリシャ文字
 settings-romanization-other = その他の文字体系
