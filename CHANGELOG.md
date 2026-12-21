@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Experiment: every track crossfades into the next over five seconds.
+
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
 - On Quest, the window transparency setting can show the room behind Sonora.
 - Android and Quest offer the window blur where the platform can blur behind

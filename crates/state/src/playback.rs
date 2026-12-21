@@ -90,7 +90,12 @@ const STALE_POSITIONS: u8 = 2;
 /// settles on the packet holding the target, a few tens of milliseconds early at most; showing
 /// the target keeps a lyric clicked at its first word on that line, not the one before.
 const SEEK_SNAP: Duration = Duration::from_millis(100);
-const PRELOAD_BEFORE_END: Duration = Duration::from_secs(10);
+/// How far before the end the next track is fetched and lined up. The
+/// transition experiment fades over the last five seconds and the decoder runs
+/// a few seconds ahead of what is heard, so the fetch needs this much room to
+/// land before the fade starts; a fade that cannot start falls back to the
+/// gapless join.
+const PRELOAD_BEFORE_END: Duration = Duration::from_secs(16);
 const SKIP_DEBOUNCE: Duration = Duration::from_millis(250);
 const RESTART_WINDOW: Duration = Duration::from_secs(3);
 /// How long a radio station has to have played before its end counts as a dropped connection

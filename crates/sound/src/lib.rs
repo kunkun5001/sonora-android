@@ -11,6 +11,7 @@ pub mod aac;
 pub mod audio;
 pub mod decode;
 pub mod equalizer;
+pub mod mix;
 pub mod mp4;
 pub mod opus;
 pub mod output;
