@@ -30,7 +30,7 @@ jobs:
       # This repo is the Sonora fork (Android changes committed directly);
       # check it out as the sonora-src sibling gpui_android expects.
       - name: Check out this repository as sonora-src
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: sonora-src
 
@@ -122,7 +122,7 @@ jobs:
             build -p gpui_android --features sonora --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.gradle/caches
@@ -164,7 +164,7 @@ jobs:
           ls -lh "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: sonora-quest-arm64-apk
           path: sonora-quest-arm64.apk
@@ -172,7 +172,7 @@ jobs:
 
       - name: Upload build logs (always)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-logs
           path: |
