@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Global, deferred};
-use ui::Button;
 
 /// The shared flight name for the playing cover in both shells.
 pub(crate) const COVER_FLIGHT: &str = "playing-cover";
@@ -172,7 +171,7 @@ impl ShellSwap {
     }
 
     /// Paints the arriving shell's button above the transition and hides the departing one's.
-    pub(crate) fn handoff(self, button: Button, arriving: Phase) -> AnyElement {
+    pub(crate) fn handoff(self, button: impl IntoElement + Styled, arriving: Phase) -> AnyElement {
         match self.phase {
             Phase::Settled => button.into_any_element(),
             phase if phase == arriving => deferred(button).into_any_element(),

@@ -214,6 +214,10 @@ pub struct FullscreenView {
     /// The height the controls take with nothing clamping them, measured a frame ago. The dock
     /// shrinks from it while it fades, so the column moves in step with the cover.
     dock_natural: Rc<Cell<Pixels>>,
+    /// How wide the corner's leave button stands with whatever shares its row, measured as it
+    /// last drew. The room the corner keeps for it opens and closes from there as it wakes and
+    /// sleeps, so the pill glides into the corner after it instead of jumping there.
+    leave_width: Rc<Cell<Pixels>>,
     /// The volume slider beside the mute button below `Room::Wide`, where the controls lie the
     /// way the player bar's do, and where the pointer hovers it.
     volume_bar: ScrubberState,
@@ -398,6 +402,7 @@ impl FullscreenView {
             cover_bounds: Rc::default(),
             landing: false,
             dock_natural: Rc::new(Cell::new(Pixels::ZERO)),
+            leave_width: Rc::default(),
             volume_bar: ScrubberState::new("fullscreen-volume"),
             pull: None,
             pull_back: None,
@@ -1606,7 +1611,7 @@ impl FullscreenView {
             corner: div()
                 .flex_none()
                 .when_some(drowse(idle), |this, blur| this.blur(blur))
-                .child(self.leave(idle, false, true, cx))
+                .child(self.leave(idle, false, true, window, cx))
                 .into_any_element(),
         };
         let base = div()
@@ -2021,13 +2026,15 @@ impl FullscreenView {
         })))
     }
 
-    /// The fullscreen leave button follows the idle spring and hands off to the player bar.
-    /// `frosted` blurs its hover fill, and `holds` keeps its room while it sleeps.
+    /// The fullscreen leave button, among the items of the bar's end slot that stand beside
+    /// it, follows the idle spring and hands off to the player bar. `frosted` blurs its hover
+    /// fill, and `holds` keeps its room while it sleeps.
     fn leave(
         &self,
         idle: f32,
         frosted: bool,
         holds: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let leave = Button::new("leave-fullscreen")
@@ -2037,6 +2044,7 @@ impl FullscreenView {
             .icon("icons/minimize.svg")
             .tooltip_above("player-fullscreen-leave")
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFullscreen), cx));
+        let leave = PlayerBar::corner_like(leave.into_any_element(), window, cx);
         let leave = ShellSwap::global(cx).handoff(leave, Phase::Opening);
         div()
             .id("leave-fullscreen-hover")
@@ -2081,7 +2089,6 @@ impl FullscreenView {
             .h(snapped(theme.metrics.player_bar, window))
             .flex()
             .items_center()
-            .gap(px(CORNER_GAP))
             .when(hide < 1., |this| {
                 this.child(
                     div()
@@ -2091,7 +2098,47 @@ impl FullscreenView {
                         .child(self.pill(cx)),
                 )
             })
-            .child(self.leave(idle, ambient::shown(cx), false, cx))
+            .child(self.corner_leave(idle, window, cx))
+    }
+
+    /// The corner's leave button inside the room the corner keeps for it, which opens as the
+    /// button wakes and closes as it sleeps, so the pill beside it glides into the corner and
+    /// back out of it rather than jumping. The button hangs off the right edge of that room,
+    /// which never moves, and keeps its own size whatever the room does: its row is measured as
+    /// it draws and the room follows it a frame later. Until it has been measured once the room
+    /// is simply what the row asks for.
+    fn corner_leave(&self, idle: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let measured = self.leave_width.get();
+        let known = measured > Pixels::ZERO;
+        let width = self.leave_width.clone();
+        let me = cx.entity_id();
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .relative()
+            .h_full()
+            .ml(px(CORNER_GAP) * (1. - idle))
+            .when(known, |this| this.w(measured * (1. - idle)))
+            .when(idle < 1., |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(known, |this| this.absolute().top_0().bottom_0().right_0())
+                        .child(
+                            canvas(
+                                move |at, window, _| keep(&width, at.size.width, me, window),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(self.leave(idle, ambient::shown(cx), false, window, cx)),
+                )
+            })
     }
 
     /// How tall the bar along the bottom stands. The portrait artwork tab's
@@ -2136,6 +2183,8 @@ impl FullscreenView {
                     t!("player-from-library"),
                     Destination::Library(LibraryTab::Songs),
                 ),
+                // A station has no page, and Home is where its stations are listed.
+                Whence::Station => (t!("player-from-station"), Destination::Home),
             };
             let name = match origin.whence {
                 Whence::Saved => {
