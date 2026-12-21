@@ -357,10 +357,11 @@ impl Worker {
             // state was confirmed before, move anyway: the target extrapolates
             // the position from its timestamp.
             let had_confirmed = self.confirmed_transfer_state.is_some();
+            let mut cluster = None;
             let mut attempt = 0;
             while !blocked && attempt < TRANSFER_ATTEMPTS {
                 attempt += 1;
-                self.put(PutStateReason::PlayerStateChanged).await;
+                cluster = self.put(PutStateReason::PlayerStateChanged).await;
                 // One publish refreshes the state the target starts from, so
                 // with an earlier confirmation on record there is nothing to
                 // wait for; only a never-confirmed state retries.
@@ -372,10 +373,19 @@ impl Worker {
                 }
             }
             if !had_confirmed && self.confirmed_transfer_state.is_none() {
-                log::warn!(
-                    "connect: cannot move playback without confirmation of the current state"
-                );
-                self.out.send(Event::TransferFailed(to)).ok();
+                // A device that sat paused for long is no longer named the
+                // active one and its claim is refused, so the transfer is
+                // never confirmed; start this app's queue on the target with
+                // a play command instead, when the publish reached Spotify.
+                match (cluster, self.now.clone()) {
+                    (Some(_), Some(now)) => self.hand_over(&to, &now).await,
+                    _ => {
+                        log::warn!(
+                            "connect: cannot move playback without confirmation of the current state"
+                        );
+                        self.out.send(Event::TransferFailed(to)).ok();
+                    }
+                }
                 return;
             }
         }
@@ -415,6 +425,29 @@ impl Worker {
                 }
             }
         });
+    }
+
+    /// Starts this app's queue on another device with a play command. Spotify stops naming a
+    /// device that sat paused for long as the active one and refuses a paused one its claim, so
+    /// a transfer from it is never confirmed. The device starts paused when this app is paused.
+    async fn hand_over(&mut self, to: &str, now: &Snapshot) {
+        let start = Start {
+            state: Arc::new(now.handed_over()),
+            preserve_queue: true,
+            restart: true,
+        };
+        let connection = self.session.connection_id();
+        let device = self
+            .session
+            .api()
+            .connect_device(self.session.device_id(), to, &connection);
+        match play_from(&device, &start, self.session.username(), "")
+            .await
+            .map_err(sign_in_error)
+        {
+            Ok(()) => self.claimed_at = None,
+            Err(error) => log::warn!("connect: cannot start playback on {to}: {error}"),
+        }
     }
 
     /// Switches between a playable device and a hidden Dealer subscription.
