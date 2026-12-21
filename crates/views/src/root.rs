@@ -256,9 +256,10 @@ pub struct Root {
     font: Option<(String, Font)>,
     #[cfg(target_os = "windows")]
     rounded: Option<ui::Rounding>,
-    /// The corners and traffic-light position last handed to AppKit.
+    /// The corners and traffic-light position last handed to AppKit, with the zoom gpui scaled
+    /// that position by.
     #[cfg(target_os = "macos")]
-    framed: Option<(ui::Rounding, gpui::Point<gpui::Pixels>)>,
+    framed: Option<(ui::Rounding, gpui::Point<gpui::Pixels>, f32)>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     decorations: gpui::WindowDecorations,
 }
@@ -1409,7 +1410,7 @@ const SCRIPTS: [&str; 20] = [
     "Segoe UI Emoji",
 ];
 
-fn ui_font(chosen: &str, persian: bool) -> Font {
+pub(crate) fn ui_font(chosen: &str, persian: bool) -> Font {
     match chosen == SYSTEM_FONT {
         true => Font {
             fallbacks: Some(scripts(false).clone()),
@@ -1543,6 +1544,7 @@ impl Render for Root {
 
         let theme = *cx.theme();
         window.set_rem_size(theme.font_size);
+        window.set_zoom(Sonora::global(cx).settings.read(cx).interface_scale(), cx);
         // An image behind the window covers it whole, so the desktop never shows through and
         // the window is opaque to it however thin its fills are.
         let backed = self.wallpaper.follow(window, cx);
@@ -1588,7 +1590,9 @@ impl Render for Root {
                     crate::chrome::traffic_lights(
                         settings,
                         ui::snapped(theme.metrics.title_bar, window),
+                        window.zoom(),
                     ),
+                    window.zoom(),
                 );
                 if self.framed != Some(framed) {
                     self.framed = Some(framed);
