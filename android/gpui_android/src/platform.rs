@@ -477,20 +477,22 @@ impl Platform for AndroidPlatform {
         _username: &str,
         _password: &[u8],
     ) -> gpui::Task<anyhow::Result<()>> {
-        // Sonora keeps provider credentials in its own vault, encrypted, not in the platform
-        // keychain. Returning Ok keeps that path authoritative.
-        gpui::Task::ready(Ok(()))
+        // Android has no keychain behind this backend. Saying so lets the caller fall back
+        // to its key file; pretending to store the vault's master key would seal every
+        // download under a key the next launch cannot find. The wording is the sign
+        // `state::vault` recognises as having no keychain to ask.
+        gpui::Task::ready(Err(anyhow::anyhow!("no keychain on this platform")))
     }
 
     fn read_credentials(
         &self,
         _url: &str,
     ) -> gpui::Task<anyhow::Result<Option<(String, Vec<u8>)>>> {
-        gpui::Task::ready(Ok(None))
+        gpui::Task::ready(Err(anyhow::anyhow!("no keychain on this platform")))
     }
 
     fn delete_credentials(&self, _url: &str) -> gpui::Task<anyhow::Result<()>> {
-        gpui::Task::ready(Ok(()))
+        gpui::Task::ready(Err(anyhow::anyhow!("no keychain on this platform")))
     }
 
     // ---- 14. keyboard -------------------------------------------------------

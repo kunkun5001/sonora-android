@@ -81,6 +81,7 @@ player-from-playlist = プレイリストから再生中
 player-from-artist = アーティストから再生中
 player-from-radio = ラジオから再生中
 player-from-library = ライブラリから再生中
+player-from-station = ステーションから再生中
 fullscreen-panels = 再生画面の表示
 
 # play button

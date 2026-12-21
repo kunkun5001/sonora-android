@@ -87,6 +87,44 @@ pub fn is_quest() -> bool {
     bridge_int("isQuest") == Some(1)
 }
 
+/// Whether Android can blur what is behind the window (cross-window blur,
+/// API 31+ and enabled). Where it cannot — Horizon OS may say no — the
+/// window-blur setting stays hidden and a blurred ask is plain alpha.
+pub fn background_blur_supported() -> bool {
+    bridge_int("backgroundBlurSupported") == Some(1)
+}
+
+/// Asks Kotlin to set the window's blur-behind radius, in physical pixels;
+/// zero clears it. Posted to the UI thread there.
+pub fn set_background_blur(radius: i32) {
+    let Some(vm) = VM.get() else {
+        return;
+    };
+    let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(bridge) = bridge.as_ref() else {
+        return;
+    };
+    let mut env = match vm.get_env() {
+        Ok(env) => env,
+        Err(_) => match vm.attach_current_thread_as_daemon() {
+            Ok(env) => env,
+            Err(_) => return,
+        },
+    };
+    if let Err(error) = env.call_method(
+        bridge.as_obj(),
+        "setBackgroundBlur",
+        "(I)V",
+        &[JValue::Int(radius)],
+    ) {
+        log::warn!("SonoraBridge.setBackgroundBlur failed: {error}");
+    }
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+}
+
 fn bridge_int(method: &str) -> Option<i32> {
     let vm = VM.get()?;
     let bridge = BRIDGE.lock().unwrap_or_else(|e| e.into_inner());

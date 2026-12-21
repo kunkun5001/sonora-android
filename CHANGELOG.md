@@ -11,6 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
 - On Quest, the window transparency setting can show the room behind Sonora.
+- Android and Quest offer the window blur where the platform can blur behind
+  the window.
 - Android offers SoundCloud, Jellyfin and Plex alongside the other services.
 - Pull the portrait player's cover down to fold it into the mini player; it shrinks
   toward the mini player under the finger as it goes.
@@ -33,11 +35,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beside its title instead.
 - A portrait sheet's submenus open as a page inside the sheet, with a back row.
 - Right-click and long-press menus rise as a bottom sheet in portrait.
+- Portrait pickers and popovers rise as a bottom sheet, and so do dialogs
+  with nothing to type into.
+- An album page lists its tracks in the album's own order, with no column
+  head or sort to change it; playlists keep theirs.
 - The portrait mini player's heart and play button stand together at its
   right end, a step larger than the bar's.
+- The always-on-top mini player stays on desktop; Android and iOS do not offer it.
+- One tap on a track list row plays it on Android and iOS.
+- The library tab reopens the page last opened for each service.
 
 ### Fixed
 
+- On iPhone the log panel closes again, and no black band stands under the tabs.
+- The background image survives a restart, and removing it deletes its copy.
+- Android downloads and cached tracks survive a restart and play offline.
+- A filter's range slider answers a finger drag inside the portrait sheet,
+  instead of the sheet scrolling under it.
 - The sideways swipe preview travels beside the playing track like a
   carousel page, never over it.
 - The swipe preview's cover is sharp at fullscreen size, and its mini
@@ -57,6 +71,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when let go short, instead of firing mid-drag.
 - Scrubbing the portrait player no longer jumps or trails the finger on release.
 - Android's system theme follows the device's dark or light mode.
+## [0.55.1] - 2026-12-20
+
+### Added
+
+- Turn on a limiter in the advanced equalizer to boost without clipping.
+- Find lyrics from Genius, the crowd-annotated lyrics catalogue.
+- Radio stations show the logo uploaded for them on Navidrome.
+- Volume mixers on Linux show the song Sonora is playing.
+- Edit a Subsonic server's address or sign-in, and give it a name.
+
+### Fixed
+
+- On macOS the mini player stays on top when you switch apps.
+- In Now playing the view picker glides smoothly.
+- The mini player button is gone from the player bar unless you add it back.
+- A see-through mini player shows the desktop instead of a white or black fill.
+- On wide windows the folded page header stays within the song list.
+
+## [0.55.0] - 2026-12-18
+
+### Added
+
+- Control music in an always-on-top mini player with artwork, lyrics, queue and a remembered window position.
+- Play Apple Music stations, which keep going for as long as you listen.
+- Scale the whole interface, icons included, in Settings → Appearance.
+- See new releases from artists you follow on YouTube Music.
+- Turn on Spatialize Stereo for Sonora in Control Center on macOS.
+
+### Changed
+
+- Instrumental breaks in synced lyrics show springy, breathing dots instead of notes.
+- The account menu is only as wide as its rows, with no gap before a submenu's arrow.
+
+### Fixed
+
+- Better lyrics arriving mid-song fade in only the lines they change.
+- Emoji show up on Fedora 43 and newer instead of blank space.
+- Picking a Spotify Connect speaker after a long pause no longer spins forever.
+- Opus files play at their intended volume instead of too loud and clipping.
+- Navidrome playlists sort by when songs joined the playlist, not the library.
+- Scrolling past an album or playlist header never leaves it stuck half folded.
+- The desktop no longer shows through the top corners of Settings on a see-through window.
+- Finishing a sign-in on Windows no longer drops a click or key press.
+- The Korean and Turkish translations are complete again.
 
 ## [0.54.0] - 2026-12-15
 
@@ -169,6 +227,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Place buttons beside the fullscreen button, which you can now move too.
 - Put a `banner.jpg`, `banner.jpeg`, `banner.png` or `banner.webp` file in a local artist's folder to set the banner on their artist page.
 - With Apple Music and Spotify, an Editors' Picks shelf on Home opens a page of what the service's editors picked as new: fresh albums, new songs and updated playlists, with Apple's featured picks in a larger row at the top. Add the page to the sidebar from Customize panels.
 - A New Releases shelf on Home shows the latest from the artists you follow and opens the full list from its title.
@@ -3327,7 +3386,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Initial release: a native Spotify client with playback, an interactive queue, the saved library,
 search, album, playlist, artist and song pages, context menus and adaptive theming.
 
-[unreleased]: https://github.com/sonorahq/sonora/compare/v0.54.0...HEAD
+[unreleased]: https://github.com/sonorahq/sonora/compare/v0.55.1...HEAD
+[0.55.1]: https://github.com/sonorahq/sonora/compare/v0.55.0...v0.55.1
+[0.55.0]: https://github.com/sonorahq/sonora/compare/v0.54.0...v0.55.0
 [0.54.0]: https://github.com/sonorahq/sonora/compare/v0.53.0...v0.54.0
 [0.53.0]: https://github.com/sonorahq/sonora/compare/v0.52.0...v0.53.0
 [0.52.0]: https://github.com/sonorahq/sonora/compare/v0.51.1...v0.52.0
