@@ -116,7 +116,10 @@ pub use linger::{Linger, lingers};
 pub use menu::{
     MENU_CONTEXT, Menu, MenuItem, MenuPress, MenuSearch, SubmenuState, dismiss_menu, menu_open,
 };
-pub use metrics::{LEADING, Metrics, Rounding, RowSize, Text, snapped, text_width, tucked};
+pub use metrics::{
+    LEADING, MAX_SCALE, MIN_SCALE, Metrics, Rounding, RowSize, SCALE_STEP, Text, snapped,
+    text_width, tucked,
+};
 pub use modal::{Modal, ModalFocus, corners, dismiss_dialog};
 pub use motion::{
     Entrance, Fading, FingerVelocity, Glow, Glowed, Glowing, HoverFade, Motion, Motioned,

@@ -14,9 +14,9 @@ use crate::button::Button;
 use crate::form::{FORM_CONTEXT, Submit};
 use crate::input::FocusAfterFrame as _;
 use crate::linger::Linger;
-use crate::menu::{ESCAPE_KEY, menu_open};
+use crate::menu::{ESCAPE_KEY, SHEET_RISE, SHEET_TALL, WINDOW_MARGIN, menu_open};
 use crate::metrics::{Rounding, Text, snapped};
-use crate::motion::Rising as _;
+use crate::motion::{Motion, Motioned as _, Rising as _};
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
 use crate::shield::Shield;
@@ -220,6 +220,9 @@ pub struct Modal {
     dismiss: Option<Dismiss>,
     submit: Option<Dismiss>,
     close_button: bool,
+    /// Whether the dialog stands as a sheet along the window's bottom edge in a
+    /// portrait window, the way a menu sheet does, rather than centred.
+    sheet: bool,
 }
 
 impl Modal {
@@ -237,6 +240,7 @@ impl Modal {
             dismiss: None,
             submit: None,
             close_button: false,
+            sheet: false,
         }
     }
 
@@ -269,6 +273,17 @@ impl Modal {
     /// reading the buttons.
     pub fn close_button(mut self) -> Self {
         self.close_button = true;
+        self
+    }
+
+    /// Stands the dialog as a sheet along the window's bottom edge in a portrait
+    /// window, taller than wide as a phone shape is: nearly full width, capped
+    /// at the share of the height a menu sheet takes, sliding up over the dimmed
+    /// window. A landscape window keeps the centred dialog. For a dialog with
+    /// nothing to type into; one holding a field belongs in the centre until
+    /// the frame lifts clear of the keyboard.
+    pub fn sheet(mut self) -> Self {
+        self.sheet = true;
         self
     }
 
@@ -327,6 +342,7 @@ impl RenderOnce for Modal {
             dismiss,
             submit,
             close_button,
+            sheet,
         } = self;
         // However the dialog closes through its dismiss, it stops being the
         // one back would close; a stale entry would swallow a press.
@@ -362,7 +378,16 @@ impl RenderOnce for Modal {
             false => theme.metrics.pad,
         };
         let close = dismiss.clone().filter(|_| close_button);
-        let overrides = std::mem::take(base.style());
+        let mut overrides = std::mem::take(base.style());
+        let viewport = window.viewport_size();
+        let sheet = sheet && viewport.height > viewport.width;
+        if sheet {
+            // A sheet stands at its own width and height whatever panel size
+            // the dialog was given, as a menu sheet does.
+            overrides.size.width = None;
+            overrides.min_size.width = None;
+            overrides.max_size.height = None;
+        }
         let scroller = bar(&id, cx);
         scroller.read(cx).sync();
         let body_id = SharedString::from(format!("modal-body-{id:?}"));
@@ -376,14 +401,26 @@ impl RenderOnce for Modal {
         // modal or crop it. The scrim dims the title bar with the rest of the window, and the
         // panel centres in the room under the bar.
         let chrome = snapped(theme.metrics.title_bar, window);
-        let viewport = window.viewport_size();
         let frame = div()
             .w(viewport.width)
             .h(viewport.height)
-            .p(theme.metrics.inset)
-            .pt(chrome + theme.metrics.inset)
+            .when_else(
+                sheet,
+                |frame| {
+                    frame
+                        .px(WINDOW_MARGIN)
+                        .pb(WINDOW_MARGIN)
+                        .pt(chrome + theme.metrics.inset)
+                        .items_end()
+                },
+                |frame| {
+                    frame
+                        .p(theme.metrics.inset)
+                        .pt(chrome + theme.metrics.inset)
+                        .items_center()
+                },
+            )
             .flex()
-            .items_center()
             .justify_center()
             // The scrim and the panel leave separately. The panel shrinks a little as it fades,
             // and a scrim shrinking with it would bare the window's edges.
@@ -413,16 +450,26 @@ impl RenderOnce for Modal {
                     .when_some(about, |this, detail| this.aria_description(detail))
                     .relative()
                     .occlude()
-                    .w(theme.metrics.cover * WIDTH)
-                    .max_w_full()
-                    .max_h_full()
+                    .when_else(
+                        sheet,
+                        |panel| panel.w_full().max_h(viewport.height * SHEET_TALL),
+                        |panel| {
+                            panel
+                                .w(theme.metrics.cover * WIDTH)
+                                .max_w_full()
+                                .max_h_full()
+                        },
+                    )
                     .flex()
                     .flex_col()
-                    .rounded(corners(theme.radius))
+                    .rounded(match sheet {
+                        true => theme.radius,
+                        false => corners(theme.radius),
+                    })
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .shadow_lg()
+                    .when_else(sheet, |panel| panel.shadow_md(), |panel| panel.shadow_lg())
                     .overflow_hidden()
                     .child(
                         div()
@@ -473,7 +520,6 @@ impl RenderOnce for Modal {
                                     .icon("icons/x.svg")
                                     .small()
                                     .ghost()
-                                    .hoverless()
                                     .tooltip("common-dismiss")
                                     .on_click(move |_, window, cx| close(&(), window, cx)),
                             )
@@ -538,7 +584,19 @@ impl RenderOnce for Modal {
                         )
                     });
                 panel.style().refine(&overrides);
-                Linger::new(leaving, panel.rising("modal-rise"))
+                match sheet {
+                    // A sheet slides up the way a menu sheet does, and the
+                    // linger runs it back down as it leaves.
+                    true => Linger::new(
+                        leaving,
+                        panel.motion("modal-sheet-rise", Motion::Base, |element, delta| {
+                            element
+                                .top(SHEET_RISE * (1. - delta))
+                                .opacity(delta.clamp(0., 1.))
+                        }),
+                    ),
+                    false => Linger::new(leaving, panel.rising("modal-rise")),
+                }
             });
 
         let popup = deferred(

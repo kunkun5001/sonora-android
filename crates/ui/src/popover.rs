@@ -1,15 +1,18 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, MouseButton, SharedString, StyleRefinement, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, MouseButton, SharedString, StyleRefinement,
+    Window, div,
 };
 
 use crate::button::Button;
 use crate::long_press::{self, LongPress};
 use crate::menu::{Menu, Trigger};
+use crate::scrollbar::Scrollbar;
 
 /// Runs when a click or a long press on the trigger opens the popover.
 pub(crate) type Open = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
@@ -56,7 +59,9 @@ impl Popovers {
 }
 
 /// A trigger and the menu it opens. A click toggles the menu, and a long press opens it for a
-/// drag onto an item that picks it on release.
+/// drag onto an item that picks it on release. In a portrait window, taller than wide as a
+/// phone shape is, the menu stands as a bottom sheet instead and a tap picks, so the long
+/// press drag does not run there.
 #[derive(IntoElement)]
 pub struct Popover {
     base: Div,
@@ -173,8 +178,12 @@ impl RenderOnce for Popover {
 
         let open = group.shows(key);
         let trigger = group.trigger(key);
-        let press =
-            (menu.is_some() && !disabled).then(|| LongPress::keyed(key, &group, window, cx));
+        let viewport = window.viewport_size();
+        let sheet = viewport.height > viewport.width;
+        // A sheet is picked by tapping, so no press is held over it: a long press
+        // would let go over the rising sheet and pick whatever slid under the finger.
+        let press = (menu.is_some() && !disabled && !sheet)
+            .then(|| LongPress::keyed(key, &group, window, cx));
         let menu = match &press {
             Some(press) => LongPress::menu(press, menu, hold_menu, cx),
             None => menu,
@@ -224,9 +233,30 @@ impl RenderOnce for Popover {
             ),
             (None, None) => None,
         };
-        let body = menu.filter(|_| open).map(|menu| {
+        let body = menu.filter(|_| open).map(|mut menu| {
             let outside = group.clone();
             let chosen = group.clone();
+            // A sheet caps its height, so it always carries a scrollbar, its own
+            // where the menu brought one and a kept one where it did not. Its
+            // scrim dismisses through `on_dismiss` below, which is also how a
+            // sticky menu closes there, its trigger being under the scrim.
+            let menu = match sheet {
+                true => {
+                    let view = window.current_view();
+                    let id = menu
+                        .element_id()
+                        .unwrap_or_else(|| ElementId::Name("menu".into()));
+                    let scrollbar_key = ElementId::NamedChild(Arc::new(id), "sheet-scroll".into());
+                    let scrollbar = window.use_keyed_state(scrollbar_key, cx, |_, _| {
+                        Scrollbar::inset().watching(view)
+                    });
+                    if menu.scrollbar_entity().is_none() {
+                        scrollbar.update(cx, |bar, _| bar.watch(view));
+                    }
+                    menu.sheet().scrollbar_if_none(scrollbar)
+                }
+                false => menu,
+            };
 
             menu.trigger(trigger)
                 .on_dismiss(move |_, _, cx| {

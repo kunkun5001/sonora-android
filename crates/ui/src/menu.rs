@@ -36,7 +36,7 @@ pub(crate) const ESCAPE_KEY: &str = "escape";
 const SUBMENU_CLOSE_DELAY: Duration = Duration::from_millis(160);
 const SUBMENU_FALLBACK_WIDTH: Pixels = px(236.);
 const SUBMENU_TOP: Pixels = px(-14.);
-const WINDOW_MARGIN: Pixels = px(8.);
+pub(crate) const WINDOW_MARGIN: Pixels = px(8.);
 pub(crate) const TRIGGER_GAP: Pixels = px(4.);
 const PANEL_SLACK: Pixels = px(6.);
 /// How far the pointer has to travel from where the button went down before letting go of it over
@@ -50,8 +50,8 @@ const NEAR: usize = Near::InnerBar as usize + 1;
 const PRIORITY: usize = 2;
 /// How far a sheet menu travels up as it arrives, and the share of the window
 /// it may stand tall before its rows scroll.
-const SHEET_RISE: Pixels = px(56.);
-const SHEET_TALL: f32 = 0.82;
+pub(crate) const SHEET_RISE: Pixels = px(56.);
+pub(crate) const SHEET_TALL: f32 = 0.82;
 
 type Close = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 type Action = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -1455,6 +1455,11 @@ impl RenderOnce for Menu {
         let mut overrides = overrides;
         // A sheet stands at its own width and height whatever panel size the menu was
         // given, which is what lets a submenu built for a side panel fill the sheet.
+        if sheet {
+            // A sheet stands against the window's bottom edge, so the offsets a
+            // popover menu was given from its trigger would only shift it.
+            overrides.inset = Default::default();
+        }
         let given_width = overrides.size.width.take();
         let given_floor = overrides.min_size.width.take();
         let given_ceiling = overrides.max_size.height.take();
@@ -1475,7 +1480,7 @@ impl RenderOnce for Menu {
         let room = trigger
             .as_ref()
             .and_then(Trigger::bounds)
-            .filter(|_| scrolls && beside.is_none())
+            .filter(|_| scrolls && beside.is_none() && !sheet)
             .map(|bounds| {
                 let below = window.viewport_size().height - bounds.bottom() - WINDOW_MARGIN;
                 let above = bounds.top() - WINDOW_MARGIN;
