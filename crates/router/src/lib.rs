@@ -15,6 +15,23 @@ pub enum LibraryTab {
 }
 
 impl LibraryTab {
+    /// The stored key naming the tab, as the library pages key their layouts.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Songs => "songs",
+            Self::Albums => "albums",
+            Self::Playlists => "playlists",
+            Self::Artists => "artists",
+        }
+    }
+
+    /// The tab a stored key names, or `None` for a key no tab goes by.
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Songs, Self::Albums, Self::Playlists, Self::Artists]
+            .into_iter()
+            .find(|tab| tab.id() == id)
+    }
+
     /// The glyph of what the tab lists, the same one a pin of that kind falls back to.
     pub const fn icon(self) -> &'static str {
         match self {

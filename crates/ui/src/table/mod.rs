@@ -57,6 +57,13 @@ actions!(
 
 pub const TABLE_CONTEXT: &str = "Table";
 
+/// Whether one tap on a row activates it, as a phone list reads. Android and iOS take a
+/// single tap; a desktop keeps the double click, so a mouse still picks a row first.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const SINGLE_TAP_ACTIVATES: bool = true;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SINGLE_TAP_ACTIVATES: bool = false;
+
 /// The hover group of a column head, which shows the sort arrow of an unsorted column.
 const HEAD_GROUP: &str = "table-head";
 const SORT_ARROW: Pixels = px(12.);
@@ -1264,6 +1271,10 @@ pub struct TableState<S: TableSource> {
     /// A row of a wider selection pressed down, which picks it alone only once the press ends
     /// in a click, so a drag from it carries the whole selection.
     held_pick: Option<usize>,
+    /// The source row a single tap will activate once the press ends in a click, armed
+    /// only where the row itself took the press, so a button in the row never plays it
+    /// and a scroll or drag starting on the row activates nothing.
+    tap: Option<(usize, Point<Pixels>)>,
     /// The source rows a selection drag carries, beside the pins it was handed, captured when
     /// it starts so a selection a key changes while the drag runs cannot make the drop move rows
     /// the drag does not hold. The pins tell this drag from a later one this table did not start.
@@ -1427,6 +1438,7 @@ impl<S: TableSource> TableState<S> {
             column_menu: None,
             drop_gap: None,
             held_pick: None,
+            tap: None,
             drag_rows: None,
             drawn_rows: HashMap::new(),
             turn: 0,
@@ -1488,7 +1500,9 @@ impl<S: TableSource> TableState<S> {
             modifiers.shift,
             modifiers.secondary(cx) && !modifiers.shift,
         );
-        if clicks >= 2 {
+        // Where one tap activates, the click that ends the tap does it, and the press
+        // of a second tap must not fire it again.
+        if clicks >= 2 && !SINGLE_TAP_ACTIVATES {
             cx.emit(TableEvent::DoubleClicked(display));
         }
         cx.notify();
@@ -2774,24 +2788,34 @@ impl<S: TableSource> TableState<S> {
                     window.focus(&this.focus.clone(), cx);
                     let wider = this.delegate.marked.len() > 1 && this.delegate.holds(row);
                     this.held_pick = (draggable && wider).then_some(row);
+                    // A plain single tap arms the row; a modified press only picks, so
+                    // building a selection never plays what it touches.
+                    let plain = !event.modifiers.shift && !event.modifiers.secondary(cx);
+                    this.tap = (SINGLE_TAP_ACTIVATES
+                        && event.click_count == 1
+                        && plain
+                        && this.held_pick.is_none())
+                    .then_some((row, event.position));
                     if this.held_pick.is_none() {
                         this.press(row, display, event.modifiers, event.click_count, cx);
                     }
                 }),
             )
-            .when(draggable, |this| {
-                this.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    if let ClickEvent::Mouse(event) = event
-                        && this.held_pick.take() == Some(row)
-                    {
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if let ClickEvent::Mouse(event) = event {
+                    if this.held_pick.take() == Some(row) {
                         let down = &event.down;
                         this.press(row, display, down.modifiers, down.click_count, cx);
+                    } else if this.tap.take() == Some((row, event.down.position)) {
+                        cx.emit(TableEvent::DoubleClicked(display));
+                        cx.notify();
                     }
-                }))
-            })
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.tap = None;
                     if !this.delegate.holds(row) {
                         this.delegate.pick(row, false, false);
                     }

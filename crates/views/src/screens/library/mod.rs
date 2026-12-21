@@ -674,6 +674,21 @@ impl LibraryView {
     }
 
     pub fn select(&mut self, section: Section, cx: &mut Context<Self>) {
+        // The library tab reopens on the page last opened for the provider in use, so
+        // every page shown here is remembered under that provider.
+        let session = Sonora::global(cx).session.clone();
+        let slug = {
+            let session = session.read(cx);
+            match session.local_only() {
+                true => session.local_slug(),
+                false => session
+                    .provider_slug()
+                    .unwrap_or_else(|| session.local_slug()),
+            }
+        };
+        self.settings.update(cx, |settings, cx| {
+            settings.set_library_tab(slug, section.key(), cx)
+        });
         if self.section != section {
             self.scrollbar
                 .read(cx)

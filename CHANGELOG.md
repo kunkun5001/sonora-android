@@ -42,6 +42,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The portrait mini player's heart and play button stand together at its
   right end, a step larger than the bar's.
 - The always-on-top mini player stays on desktop; Android and iOS do not offer it.
+- One tap on a track list row plays it on Android and iOS.
+- The library tab reopens the page last opened for each service.
 
 ### Fixed
 

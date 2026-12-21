@@ -1209,6 +1209,9 @@ struct StateValues {
     sorting: HashMap<String, Option<Sorting>>,
     filters: HashMap<String, HashMap<String, FilterValue>>,
     views: HashMap<String, Mode>,
+    /// The library page last opened on each provider, by provider slug, so the library
+    /// tab reopens where that provider's library was left instead of always on songs.
+    library_tabs: HashMap<String, String>,
     pinned: Vec<Held>,
     sidebar_pinned_open: bool,
     sidebar_full_library: bool,
@@ -1253,6 +1256,7 @@ impl Default for StateValues {
             sorting: HashMap::new(),
             filters: HashMap::new(),
             views: HashMap::new(),
+            library_tabs: HashMap::new(),
             pinned: Vec::new(),
             sidebar_pinned_open: false,
             sidebar_full_library: false,
@@ -2744,6 +2748,22 @@ impl AppSettings {
             return;
         }
         self.state.views.insert(table.to_owned(), mode);
+        self.schedule_state_save(cx);
+    }
+
+    /// The library page last opened on the provider `slug`, by its stored key.
+    pub fn library_tab(&self, slug: &str) -> Option<&str> {
+        self.state.library_tabs.get(slug).map(String::as_str)
+    }
+
+    /// Remembers the library page `tab` as the one last opened on the provider `slug`.
+    pub fn set_library_tab(&mut self, slug: &str, tab: &str, cx: &mut Context<Self>) {
+        if self.state.library_tabs.get(slug).map(String::as_str) == Some(tab) {
+            return;
+        }
+        self.state
+            .library_tabs
+            .insert(slug.to_owned(), tab.to_owned());
         self.schedule_state_save(cx);
     }
 
