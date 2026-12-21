@@ -53,6 +53,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The swipe preview cover rounds its corners like the fullscreen cover.
 - The background image survives a restart, and removing it deletes its copy.
 - Android downloads and cached tracks survive a restart and play offline.
 - A filter's range slider answers a finger drag inside the portrait sheet,
