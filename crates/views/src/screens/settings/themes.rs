@@ -244,6 +244,7 @@ impl SettingsView {
             "theme-delete",
             t!("settings-theme-delete-title", name = &name),
         )
+        .sheet()
         .detail(t!("settings-theme-delete-detail"))
         .action(
             Button::new("cancel-theme-delete")

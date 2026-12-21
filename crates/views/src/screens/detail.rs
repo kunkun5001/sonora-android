@@ -79,11 +79,12 @@ impl Tracks for DetailTracks {
         )
     }
 
-    /// Your own playlist's songs come in the order its provider says. Anyone else's playlist is
-    /// in its curator's order, and an album's never by when they were added.
+    /// The songs of a playlist the listener fills by hand come in the order its provider says.
+    /// Anyone else's playlist is in its curator's order, a smart playlist in its rules' order,
+    /// and an album's never by when they were added.
     fn arrival(&self, cx: &App) -> Option<Arrival> {
         let detail = self.0.read(cx);
-        if detail.kind() != Some(Collection::Playlist) || !detail.playlist()?.owned {
+        if detail.kind() != Some(Collection::Playlist) || !detail.playlist()?.takes_tracks() {
             return None;
         }
         let shelf = Shelf::of(detail.id()?);
@@ -189,7 +190,12 @@ impl DetailView {
                 }
             });
             let source = source.table(cx.weak_entity());
-            let mut delegate = TableDelegate::new(source, width, cx).with_column_menu(&PINNED);
+            // An album's tracks stand in the album's own order, so its table has no head
+            // to sort by and no sorting to restore. A playlist keeps both.
+            let mut delegate = match section == "album" {
+                true => TableDelegate::new(source, width, cx).without_head(cx),
+                false => TableDelegate::new(source, width, cx).with_column_menu(&PINNED),
+            };
             delegate.set_layout(saved, cx);
             TableState::new(delegate, cx).follow(&scrollbar, cx)
         });
@@ -1033,24 +1039,26 @@ impl Tooled for DetailView {
         let sifted = self.me.clone();
         let sorted = self.me.clone();
 
-        vec![
-            tools::filters(
-                &self.popovers,
-                &self.sliders,
-                self.table.filters(cx),
-                move |change, cx| {
-                    sifted.update(cx, |view, cx| view.sift(change, cx)).ok();
-                },
-                cx,
-            ),
-            tools::sorts(
+        let mut tools = vec![tools::filters(
+            &self.popovers,
+            &self.sliders,
+            self.table.filters(cx),
+            move |change, cx| {
+                sifted.update(cx, |view, cx| view.sift(change, cx)).ok();
+            },
+            cx,
+        )];
+        // An album keeps its own order, so it offers no sort to change it with.
+        if self.section != "album" {
+            tools.push(tools::sorts(
                 &self.popovers,
                 self.sorts(cx),
                 move |key, cx| {
                     sorted.update(cx, |view, cx| view.set_sort(key, cx)).ok();
                 },
                 cx,
-            ),
-        ]
+            ));
+        }
+        tools
     }
 }

@@ -145,6 +145,7 @@ impl HistoryView {
 
     fn confirmation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         Modal::new("clear-history", t!("history-clear-title"))
+            .sheet()
             .detail(t!("history-clear-confirm"))
             .action(
                 Button::new("cancel-clear-history")

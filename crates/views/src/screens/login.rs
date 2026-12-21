@@ -154,19 +154,11 @@ impl LoginView {
         let Some(slug) = self.credentials_for else {
             return;
         };
-        let Some((server, username, password)) = self.credentials.filled(slug, cx) else {
+        let Some(method) = self.credentials.filled(slug, false, cx) else {
             return;
         };
         self.clear_credentials(cx);
-        self.start(
-            slug,
-            SignIn::Credentials {
-                server,
-                username,
-                password,
-            },
-            cx,
-        );
+        self.start(slug, method, cx);
     }
 
     fn start(&mut self, slug: &'static str, method: SignIn, cx: &mut Context<Self>) {
@@ -457,6 +449,7 @@ impl LoginView {
             "login-sign-in-prompt",
             t!("login-choose-title", provider = provider),
         )
+        .sheet()
         .w(DIALOG)
         .close_button()
         .detail(t!("login-choose-detail", provider = provider))
@@ -550,6 +543,7 @@ impl LoginView {
     /// The code a device sign-in is waiting on. Closing the dialog cancels the sign-in.
     fn code_prompt(&self, code: String, url: String, cx: &mut Context<Self>) -> impl IntoElement {
         Modal::new("login-code-prompt", t!("login-device-code", url = &url))
+            .sheet()
             .w(DIALOG)
             .close_button()
             .detail(t!("login-authorizing"))
