@@ -77,6 +77,39 @@ login-offline-title = Offline
 login-offline-use = Continue offline
 
 # album and playlist pages
+mix-toggle = Mix
+mix-toggle-detail = Edit how each track joins the next
+mix-chip-none = None
+mix-chip-custom = Custom
+mix-chip-edit = Edit the join into { $name }
+mix-editor-title = Mix transition
+mix-preset = Preset
+mix-preset-smooth = Smooth
+mix-preset-long = Long fade
+mix-preset-quick = Quick
+mix-preset-cut = Cut in
+mix-fade = Fade
+mix-curve = Curve
+mix-curve-equal-power = Equal power
+mix-curve-linear = Linear
+mix-curve-steep = Steep
+mix-start-offset = Next track starts at
+mix-end-trim = Previous track ends early by
+mix-from-gain = Previous track level
+mix-to-gain = Next track level
+mix-seconds = { $seconds }s
+mix-seconds-fraction = { $seconds }s
+mix-decibels = { $decibels } dB
+mix-preview = Preview
+mix-preview-again = Preview again
+mix-preview-stop = Stop preview
+mix-preview-remote = Preview is unavailable while another device has playback
+mix-preview-soloist = Preview is unavailable while Soloist plays
+mix-preview-cross-engine = Preview is unavailable between local and streaming tracks
+mix-preview-unavailable = Preview is unavailable for this pair
+mix-reset = Reset
+mix-saved = Saved
+mix-not-saved = Not saved yet
 
 # playlist folder page
 folder-empty = This folder is empty

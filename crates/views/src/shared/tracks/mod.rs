@@ -33,6 +33,7 @@ use ui::{
 };
 
 use crate::shared::blend::{Joined, Reach};
+use crate::shared::mix_editor::MixEditor;
 use crate::shared::pins::{Pinned as _, origin_tag};
 
 pub(crate) use columns::{
@@ -302,6 +303,9 @@ pub(crate) struct TrackSource {
     reach: Reach,
     album: Option<Entity<Detail>>,
     playlist: Option<Entity<Detail>>,
+    /// The mix editor whose chips stand between this playlist's pairs,
+    /// while its toggle is on.
+    mix: Option<Entity<MixEditor>>,
     /// The artist whose page lists the tracks, whose name the rows leave out.
     artist: Option<Entity<ArtistDetail>>,
     history: Option<Entity<History>>,
@@ -397,6 +401,7 @@ impl TrackSource {
             reach: Reach::default(),
             album: None,
             playlist: None,
+            mix: None,
             artist: None,
             history: None,
             stations: false,
@@ -602,6 +607,12 @@ impl TrackSource {
 
     pub(crate) fn with_playlist(mut self, detail: Entity<Detail>) -> Self {
         self.playlist = Some(detail);
+        self
+    }
+
+    /// Lets the playlist's mix editor chip the joins between its pairs.
+    pub(crate) fn with_mix(mut self, editor: Entity<MixEditor>) -> Self {
+        self.mix = Some(editor);
         self
     }
 
@@ -1344,6 +1355,18 @@ impl TableSource for TrackSource {
             true => Some("icons/list-music.svg"),
             false => Some("icons/disc-3.svg"),
         }
+    }
+
+    fn joining(&self, prev: usize, row: usize, cx: &App) -> bool {
+        self.mix
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).joining(prev, row, cx))
+    }
+
+    fn join(&self, prev: usize, row: usize, cx: &App) -> Option<AnyElement> {
+        self.mix
+            .as_ref()
+            .and_then(|editor| editor.read(cx).chip(prev, row, cx))
     }
 }
 

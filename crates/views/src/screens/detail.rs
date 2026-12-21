@@ -36,6 +36,7 @@ use crate::shared::cover_viewer::CoverViewer;
 use crate::shared::hero::{
     ACTION_GAP, HeroMetaStrip, HeroPlayButton, PageHero, copyright_notices, release_date_label,
 };
+use crate::shared::mix_editor::MixEditor;
 use crate::shared::page::Page;
 use crate::shared::shelved::Shelved;
 use crate::shared::shelves::CardRail;
@@ -132,6 +133,11 @@ pub(crate) struct DetailView {
     cover_viewer: Entity<CoverViewer>,
     countdown_tick: Option<Task<()>>,
     toolbar: Entity<Toolbar>,
+    /// The mix editor over a playlist's pairs, on a playlist page only.
+    mix: Option<Entity<MixEditor>>,
+    /// Whether the table's rows stand with mix chips between them, as last
+    /// laid out, so a toggle rebuilds the rows and a save only redraws them.
+    mix_chipped: bool,
     popovers: Popovers,
     sliders: Sliders,
     me: WeakEntity<Self>,
@@ -148,6 +154,8 @@ impl DetailView {
     ) -> Self {
         let settings = Sonora::global(cx).settings.clone();
         let saved = settings.read(cx).table(section);
+        let mix = (section == "playlist")
+            .then(|| cx.new(|cx| MixEditor::new(detail.clone(), playback.clone(), cx)));
         let width = MIN_CONTENT;
 
         let id = cx.entity_id();
@@ -169,6 +177,10 @@ impl DetailView {
             let source = match section == "playlist" {
                 true => source.with_playlist(detail.clone()),
                 false => source,
+            };
+            let source = match &mix {
+                Some(editor) => source.with_mix(editor.clone()),
+                None => source,
             };
             let source = match section == "album" {
                 true => source.with_album(detail.clone()),
@@ -293,6 +305,21 @@ impl DetailView {
         })
         .detach();
 
+        if let Some(editor) = &mix {
+            cx.observe(editor, |this, editor, cx| {
+                let chipped = editor.read(cx).enabled();
+                match chipped == this.mix_chipped {
+                    true => this.table.update(cx, |table, cx| table.refresh(cx)),
+                    false => {
+                        this.mix_chipped = chipped;
+                        this.table.update(cx, |table, cx| table.rebuild(cx));
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+        }
+
         cx.subscribe(&table, |this, _, event, cx| match event {
             TableEvent::DoubleClicked(display) => {
                 if !this.detail.read(cx).previewing_playlist() {
@@ -341,6 +368,8 @@ impl DetailView {
             cover_viewer,
             countdown_tick: None,
             toolbar,
+            mix,
+            mix_chipped: false,
             popovers: Popovers::default(),
             sliders: Sliders::default(),
             me: me.downgrade(),
@@ -920,6 +949,18 @@ impl Render for DetailView {
         }
         let countdown = countdown.map(|left| countdown::pill("album-release-countdown", left, cx));
 
+        // The mix editor follows the playlist and account on show; a toggle
+        // that moved with either rebuilds the rows with or without chips.
+        let mix_bar = self.mix.as_ref().map(|editor| {
+            editor.update(cx, |editor, cx| editor.sync(cx));
+            let chipped = editor.read(cx).enabled();
+            if chipped != self.mix_chipped {
+                self.mix_chipped = chipped;
+                self.table.update(cx, |table, cx| table.rebuild(cx));
+            }
+            editor.update(cx, |editor, cx| editor.bar(cx))
+        });
+
         div()
             .relative()
             .size_full()
@@ -934,6 +975,9 @@ impl Render for DetailView {
                     .child(div().when_some(countdown, |this, pill| {
                         this.flex().px(inset).pb_6().child(pill)
                     }))
+                    // The mix toggle keeps its place on a playlist page, so
+                    // the table stands at the same child each frame there too.
+                    .child(div().when_some(mix_bar, |this, bar| this.px(inset).child(bar)))
                     .table(&self.table)
                     .children(self.notices(cx))
                     .child(
@@ -947,6 +991,7 @@ impl Render for DetailView {
                     ),
             )
             .when_some(context_menu, |this, menu| this.child(menu))
+            .children(self.mix.clone())
             .child(self.cover_viewer.clone())
             .into_any_element()
     }

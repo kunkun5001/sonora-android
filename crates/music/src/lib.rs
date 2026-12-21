@@ -1015,6 +1015,14 @@ pub trait Player: Send + Sync {
         self.preload(track_id, segue)
     }
 
+    /// Whether this player mixes a join under a [`Transition`] plan, as
+    /// Sonora's own engine does. A player that sounds through a program of
+    /// its own, as Soloist does, cannot, and a mix preview is refused there
+    /// rather than played unmixed.
+    fn mixes(&self) -> bool {
+        false
+    }
+
     /// Takes back what `preload` lined up behind the current track, as when a change of repeat
     /// altered what follows it. An engine that cannot is left as it is.
     fn unline(&self) {}

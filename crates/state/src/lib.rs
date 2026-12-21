@@ -94,8 +94,8 @@ pub use logging::log_file;
 pub use logic::live::ListenMode;
 pub use lyrics::{Lyrics, LyricsState};
 pub use mix_transitions::{
-    MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MixPairs, MixTransition, MixTransitions,
-    scope as mix_scope,
+    MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixPreset,
+    MixTransition, MixTransitions, scope as mix_scope,
 };
 pub use music::connect::{Elsewhere, Repeat};
 pub use network::{Network, Reconnected};
@@ -105,7 +105,8 @@ pub use overload::OutputLevel;
 pub use panels::{Item, Panels, Slot, Variant};
 pub use pins::{PinSort, Pins, pinned_item, pinned_track, station_pin};
 pub use playback::{
-    Origin, Playback, PlaybackState, PositionTick, Sleep, Unreachable, VOLUME_STEP, Whence,
+    MixPreviewRefusal, Origin, Playback, PlaybackState, PositionTick, Sleep, Unreachable,
+    VOLUME_STEP, Whence,
 };
 pub use portraits::Portraits;
 pub use profile::Profile;

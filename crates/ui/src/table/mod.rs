@@ -305,6 +305,23 @@ pub trait TableSource: 'static {
         None
     }
 
+    /// Whether a join stands between source rows `prev` and `row` where the
+    /// table shows them one after the other, as a playlist's mix chip stands
+    /// between the pair it edits. The source says which displayed neighbours
+    /// are a pair worth joining; a sorted or searched table only shows the
+    /// joins whose neighbours still are. Asked when the rows are laid out,
+    /// so a change wants a rebuild.
+    fn joining(&self, _prev: usize, _row: usize, _cx: &App) -> bool {
+        false
+    }
+
+    /// The join between source rows `prev` and `row`, drawn in a slot of a
+    /// row's height between them and read every frame it is in view. It may
+    /// be interactive, as a chip is; the table only places it.
+    fn join(&self, _prev: usize, _row: usize, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+
     fn compare(&self, _field: Self::Field, a: usize, b: usize, _cx: &App) -> Ordering {
         a.cmp(&b)
     }
@@ -429,20 +446,30 @@ fn arrow_at(align: TextAlign, width: Pixels, inner: Pixels, room: Pixels, head: 
     }
 }
 
-/// A heading over the first displayed row of a section. It takes a row's height, so the
-/// table lays rows and headings out as one run of equal slots.
-struct Heading {
-    /// The displayed row the heading stands over.
+/// What stands between displayed rows: a section heading over its first
+/// row, or the join between a pair of neighbours. Either takes a row's
+/// height, so the table lays rows and breaks out as one run of equal slots.
+struct Break {
+    /// The displayed row the break stands over.
     display: usize,
-    /// The slot the heading takes, which is its row's place plus the headings above it.
+    /// The slot the break takes, which is its row's place plus the breaks above it.
     slot: usize,
-    section: u32,
+    kind: BreakKind,
+}
+
+enum BreakKind {
+    Heading(u32),
+    /// The join from source row `prev` into source row `row`.
+    Join {
+        prev: usize,
+        row: usize,
+    },
 }
 
 /// What one slot of the table holds.
 enum Slot {
-    /// The heading at this index of the delegate's headings.
-    Heading(usize),
+    /// The break at this index of the delegate's breaks.
+    Break(usize),
     Row(usize),
 }
 
@@ -476,9 +503,10 @@ pub struct TableDelegate<S: TableSource> {
     filled: Vec<bool>,
     /// The displayed places of the rows the source leaves unnumbered, in order.
     unnumbered: Vec<usize>,
-    /// The headings drawn between the rows, in display order. Only the source's own order has
-    /// any, since sorting scatters a section across the table.
-    headings: Vec<Heading>,
+    /// The breaks drawn between the rows, in display order. Headings stand
+    /// only in the source's own order, since sorting scatters a section
+    /// across the table; joins stand wherever their pair still neighbours.
+    breaks: Vec<Break>,
     /// The most rows the table shows, counted after sorting so a shorter list is the head of
     /// the longer one in the same order.
     limit: Option<usize>,
@@ -522,7 +550,7 @@ impl<S: TableSource> TableDelegate<S> {
             order: Vec::new(),
             filled,
             unnumbered: Vec::new(),
-            headings: Vec::new(),
+            breaks: Vec::new(),
             limit: None,
             revision: 0,
             locked: None,
@@ -760,30 +788,30 @@ impl<S: TableSource> TableDelegate<S> {
         self.source.group(field, self.row(display), cx)
     }
 
-    /// How many slots the rows and the headings between them take together.
+    /// How many slots the rows and the breaks between them take together.
     fn slots(&self) -> usize {
-        self.order.len() + self.headings.len()
+        self.order.len() + self.breaks.len()
     }
 
-    /// The slot displayed row `display` sits in, below every heading over it or an earlier row.
+    /// The slot displayed row `display` sits in, below every break over it or an earlier row.
     fn slot_of(&self, display: usize) -> usize {
         display
             + self
-                .headings
-                .partition_point(|heading| heading.display <= display)
+                .breaks
+                .partition_point(|standing| standing.display <= display)
     }
 
     /// The displayed row at or right after `slot`, so a run of slots maps onto the rows in it.
     fn display_at(&self, slot: usize) -> usize {
-        slot - self.headings.partition_point(|heading| heading.slot < slot)
+        slot - self.breaks.partition_point(|standing| standing.slot < slot)
     }
 
     fn at_slot(&self, slot: usize) -> Slot {
         let above = self
-            .headings
-            .partition_point(|heading| heading.slot <= slot);
+            .breaks
+            .partition_point(|standing| standing.slot <= slot);
         match above.checked_sub(1) {
-            Some(ix) if self.headings[ix].slot == slot => Slot::Heading(ix),
+            Some(ix) if self.breaks[ix].slot == slot => Slot::Break(ix),
             _ => Slot::Row(slot - above),
         }
     }
@@ -1039,10 +1067,7 @@ impl<S: TableSource> TableDelegate<S> {
             .map(|(display, _)| display)
             .collect();
         self.order = order;
-        self.headings = match self.sort {
-            Some(_) => Vec::new(),
-            None => headings(&self.source, &self.order, cx),
-        };
+        self.breaks = breaks(&self.source, &self.order, self.sort.is_some(), cx);
         self.revision = self.revision.wrapping_add(1);
         self.prune_selection();
         if self.refill(cx) {
@@ -1793,7 +1818,7 @@ impl<S: TableSource> TableState<S> {
                     .source
                     .playing(self.delegate.row(display), cx)
                     .then_some(display),
-                Slot::Heading(_) => None,
+                Slot::Break(_) => None,
             })
     }
 
@@ -1814,7 +1839,7 @@ impl<S: TableSource> TableState<S> {
         let mut slots = self.in_view(ahead, window, cx)?;
         let found = |slot| match self.delegate.at_slot(slot) {
             Slot::Row(display) => Some(display),
-            Slot::Heading(_) => None,
+            Slot::Break(_) => None,
         };
 
         match pages < 0 {
@@ -2497,8 +2522,8 @@ impl<S: TableSource> TableState<S> {
             .flat_map(|slot| {
                 let display = match self.delegate.at_slot(slot) {
                     Slot::Row(display) => display,
-                    Slot::Heading(ix) => {
-                        return vec![self.heading(ix, slot, head, row_height, cx)];
+                    Slot::Break(ix) => {
+                        return vec![self.break_element(ix, slot, head, row_height, cx)];
                     }
                 };
                 let row = self.delegate.row(display);
@@ -2702,7 +2727,11 @@ impl<S: TableSource> TableState<S> {
             moves,
             ..
         } = look.clone();
-        let sectioned = !self.delegate.headings.is_empty();
+        let sectioned = self
+            .delegate
+            .breaks
+            .iter()
+            .any(|standing| matches!(standing.kind, BreakKind::Heading(_)));
         // A ruled row keeps its last pixel for the rule, so its cells centre their text on
         // what is left above it.
         let inner = match ruled {
@@ -2856,11 +2885,13 @@ impl<S: TableSource> TableState<S> {
             .into_any_element()
     }
 
-    /// The heading at index `ix` of the delegate's headings, laid in `slot` like a row and
-    /// announced to screen readers as a heading. When the first column is an anchored one such
-    /// as the row number, the source's heading icon sits in it and the text lines up with the
-    /// next column. Otherwise the icon leads the text.
-    fn heading(
+    /// The break at index `ix` of the delegate's breaks, laid in `slot`
+    /// like a row: a join as the source draws it, centred in its slot, and
+    /// a heading announced to screen readers as one. When the first column
+    /// is an anchored one such as the row number, the source's heading icon
+    /// sits in it and the text lines up with the next column. Otherwise the
+    /// icon leads the text.
+    fn break_element(
         &self,
         ix: usize,
         slot: usize,
@@ -2868,8 +2899,22 @@ impl<S: TableSource> TableState<S> {
         row_height: Pixels,
         cx: &App,
     ) -> AnyElement {
+        if let BreakKind::Join { prev, row } = self.delegate.breaks[ix].kind {
+            return div()
+                .absolute()
+                .top(head + row_height * slot as f32)
+                .left_0()
+                .w_full()
+                .h(row_height)
+                .flex()
+                .items_center()
+                .children(self.delegate.source.join(prev, row, cx))
+                .into_any_element();
+        }
         let theme = cx.theme();
-        let section = self.delegate.headings[ix].section;
+        let BreakKind::Heading(section) = self.delegate.breaks[ix].kind else {
+            unreachable!("a join returned above");
+        };
         let label = self.delegate.source.heading(section, cx);
         let glyph = self.delegate.source.heading_icon(section, cx).map(|icon| {
             svg()
@@ -3123,23 +3168,41 @@ fn sort_icon(direction: Option<Sort>) -> &'static str {
     }
 }
 
-/// The headings of rows shown in `order`: one over every row whose section differs from the
-/// row above it, and none over a row outside any section.
-fn headings<S: TableSource>(source: &S, order: &[usize], cx: &App) -> Vec<Heading> {
-    let mut headings = Vec::new();
+/// The breaks between rows shown in `order`: a heading over every row
+/// whose section differs from the row above it (none while `sorted`, and
+/// none over a row outside any section), and a join wherever the source
+/// joins the neighbours shown. A heading stands above a join over the
+/// same row.
+fn breaks<S: TableSource>(source: &S, order: &[usize], sorted: bool, cx: &App) -> Vec<Break> {
+    let mut standing: Vec<(usize, BreakKind)> = Vec::new();
     let mut last = None;
     for (display, &row) in order.iter().enumerate() {
-        let section = source.section(row, cx);
-        if let Some(section) = section.filter(|_| section != last) {
-            headings.push(Heading {
-                display,
-                slot: display + headings.len(),
-                section,
-            });
+        if !sorted {
+            let section = source.section(row, cx);
+            if let Some(section) = section.filter(|_| section != last) {
+                standing.push((display, BreakKind::Heading(section)));
+            }
+            last = section;
         }
-        last = section;
+        if display > 0 && source.joining(order[display - 1], row, cx) {
+            standing.push((
+                display,
+                BreakKind::Join {
+                    prev: order[display - 1],
+                    row,
+                },
+            ));
+        }
     }
-    headings
+    standing
+        .into_iter()
+        .enumerate()
+        .map(|(above, (display, kind))| Break {
+            display,
+            slot: display + above,
+            kind,
+        })
+        .collect()
 }
 
 impl<S: TableSource> Render for TableState<S> {

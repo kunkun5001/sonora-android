@@ -499,6 +499,7 @@ fn unknown<O>(upcoming: &mut VecDeque<Entry<O>>, source: &[Entry<O>]) -> Vec<Ent
 /// `source` keeps only the original collection order for reset and unshuffle. Every edit that
 /// changes the order moves [`Order::revision`] on, which is how an owner learns to redraw and
 /// save.
+#[derive(Clone)]
 pub struct Order<O> {
     past: Vec<Entry<O>>,
     current: Option<Entry<O>>,
@@ -734,6 +735,15 @@ impl<O: Clone + PartialEq> Order<O> {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Puts back an order taken earlier with `clone`, as a mix preview does
+    /// when it hands the queue back. The revision moves past wherever the
+    /// order in between took it, so nothing that keyed on a revision reads
+    /// the restored order as one it has already seen.
+    pub fn restore(&mut self, mut saved: Self) {
+        saved.revision = self.revision.wrapping_add(1);
+        *self = saved;
     }
 
     pub fn past(&self) -> impl ExactSizeIterator<Item = &Track> {

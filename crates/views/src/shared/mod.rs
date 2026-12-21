@@ -22,6 +22,7 @@ pub(crate) mod likers;
 pub(crate) mod local;
 pub(crate) mod marks;
 pub(crate) mod menus;
+pub(crate) mod mix_editor;
 pub(crate) mod nav;
 pub(crate) mod now_playing;
 pub(crate) mod overlay;

@@ -65,6 +65,73 @@ impl MixTransition {
 /// A playlist's pairs, by the text form of the two track ids they join.
 pub type MixPairs = HashMap<(String, String), MixTransition>;
 
+/// A named join the editor offers ready-made. A pair whose saved values are
+/// exactly a preset's shows the preset's name on its chip; anything else the
+/// listener shaped by hand reads as custom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixPreset {
+    /// The Fluent key of the preset's name.
+    pub key: &'static str,
+    pub transition: MixTransition,
+}
+
+/// The presets the editor offers, gentlest first.
+pub const MIX_PRESETS: [MixPreset; 4] = [
+    MixPreset {
+        key: "mix-preset-smooth",
+        transition: MixTransition {
+            fade_seconds: 5.0,
+            curve: TransitionCurve::EqualPower,
+            start_offset: 0.0,
+            end_trim: 0.0,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        },
+    },
+    MixPreset {
+        key: "mix-preset-long",
+        transition: MixTransition {
+            fade_seconds: 10.0,
+            curve: TransitionCurve::EqualPower,
+            start_offset: 0.0,
+            end_trim: 0.0,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        },
+    },
+    MixPreset {
+        key: "mix-preset-quick",
+        transition: MixTransition {
+            fade_seconds: 2.0,
+            curve: TransitionCurve::Linear,
+            start_offset: 0.0,
+            end_trim: 0.0,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        },
+    },
+    MixPreset {
+        key: "mix-preset-cut",
+        transition: MixTransition {
+            fade_seconds: 0.5,
+            curve: TransitionCurve::Steep,
+            start_offset: 0.0,
+            end_trim: 0.0,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        },
+    },
+];
+
+impl MixTransition {
+    /// The preset these values are exactly, if one matches.
+    pub fn preset(&self) -> Option<MixPreset> {
+        MIX_PRESETS
+            .into_iter()
+            .find(|preset| preset.transition == *self)
+    }
+}
+
 /// The scope and provider a playlist's pairs are kept under. A local playlist
 /// belongs to the music folder whoever is signed in; a streaming one belongs to
 /// the signed-in account, so another account on the same provider keeps its own
@@ -204,6 +271,42 @@ impl MixTransitions {
         )?;
         Ok(())
     }
+
+    /// Whether the playlist page shows its mix chips, as the listener left
+    /// the playlist's Mix toggle. A playlist never toggled shows none.
+    pub fn enabled(&self, scope: &str, provider: &str, playlist_id: &str) -> Result<bool> {
+        let playlist_id = stored_playlist(provider, playlist_id);
+        let enabled = self.open()?.query_row(
+            "SELECT enabled FROM mix_playlists \
+             WHERE scope = ?1 AND provider = ?2 AND playlist_id = ?3",
+            params![scope, provider, playlist_id],
+            |row| row.get::<_, i64>(0),
+        );
+        match enabled {
+            Ok(enabled) => Ok(enabled != 0),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Remembers where the playlist's Mix toggle stands.
+    pub fn set_enabled(
+        &self,
+        scope: &str,
+        provider: &str,
+        playlist_id: &str,
+        enabled: bool,
+    ) -> Result<()> {
+        let playlist_id = stored_playlist(provider, playlist_id);
+        self.open()?.execute(
+            "INSERT INTO mix_playlists (scope, provider, playlist_id, enabled) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (scope, provider, playlist_id) DO UPDATE SET \
+                enabled = excluded.enabled",
+            params![scope, provider, playlist_id, i64::from(enabled)],
+        )?;
+        Ok(())
+    }
 }
 
 /// A span of `seconds`, which the caller has already held inside its bounds.
@@ -289,6 +392,34 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_playlists_mix_toggle_is_remembered_per_account() {
+        let (_root, store) = store();
+        assert!(!store.enabled("youtube:me", "youtube", "VLPL1").unwrap());
+        store
+            .set_enabled("youtube:me", "youtube", "VLPL1", true)
+            .unwrap();
+        assert!(store.enabled("youtube:me", "youtube", "PL1").unwrap());
+        assert!(!store.enabled("youtube:other", "youtube", "PL1").unwrap());
+        store
+            .set_enabled("youtube:me", "youtube", "PL1", false)
+            .unwrap();
+        assert!(!store.enabled("youtube:me", "youtube", "PL1").unwrap());
+    }
+
+    #[test]
+    fn only_an_exact_preset_reads_as_one() {
+        assert_eq!(
+            MixTransition::default().preset().map(|preset| preset.key),
+            Some("mix-preset-smooth")
+        );
+        let tweaked = MixTransition {
+            fade_seconds: 5.5,
+            ..MixTransition::default()
+        };
+        assert_eq!(tweaked.preset(), None);
     }
 
     #[test]

@@ -70,6 +70,39 @@ login-offline-title = オフライン
 login-offline-use = オフラインで続ける
 
 # album and playlist pages
+mix-toggle = ミックス
+mix-toggle-detail = 曲同士のつなぎ方を編集する
+mix-chip-none = なし
+mix-chip-custom = カスタム
+mix-chip-edit = { $name } へのつなぎを編集
+mix-editor-title = ミックストランジション
+mix-preset = プリセット
+mix-preset-smooth = なめらか
+mix-preset-long = ゆったり
+mix-preset-quick = すばやく
+mix-preset-cut = カットイン
+mix-fade = フェード
+mix-curve = カーブ
+mix-curve-equal-power = 等パワー
+mix-curve-linear = 直線
+mix-curve-steep = 急峻
+mix-start-offset = 次の曲の開始位置
+mix-end-trim = 前の曲を切り上げる
+mix-from-gain = 前の曲の音量
+mix-to-gain = 次の曲の音量
+mix-seconds = { $seconds }秒
+mix-seconds-fraction = { $seconds }秒
+mix-decibels = { $decibels } dB
+mix-preview = 試聴
+mix-preview-again = もう一度試聴
+mix-preview-stop = 試聴を止める
+mix-preview-remote = 別のデバイスで再生中は試聴できません
+mix-preview-soloist = Soloistで再生中は試聴できません
+mix-preview-cross-engine = ローカル曲とストリーミング曲の間では試聴できません
+mix-preview-unavailable = このペアは試聴できません
+mix-reset = リセット
+mix-saved = 保存済み
+mix-not-saved = 未保存
 
 # artist page
 artist-eyebrow = アーティスト

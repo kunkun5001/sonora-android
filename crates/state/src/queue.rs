@@ -54,6 +54,9 @@ pub struct Queue {
     removed: Option<Reported<Vec<Taken>>>,
     session: Entity<Session>,
     settings: Entity<AppSettings>,
+    /// Whether saving for the next launch is held, while a mix preview has
+    /// borrowed the queue and the saved one must stay the listener's own.
+    held: bool,
 }
 
 impl Deref for Queue {
@@ -84,6 +87,7 @@ impl Queue {
             removed: None,
             session,
             settings,
+            held: false,
         }
     }
 
@@ -111,6 +115,9 @@ impl Queue {
     }
 
     fn remember(&mut self, cx: &mut Context<Self>) {
+        if self.held {
+            return;
+        }
         let resume = self
             .session
             .read(cx)
@@ -193,6 +200,29 @@ impl Queue {
 
     pub fn reset(&mut self, cx: &mut Context<Self>) -> Option<Track> {
         self.edit(cx, Order::reset)
+    }
+
+    /// The whole order as it stands, for a mix preview to hand back.
+    pub(crate) fn snapshot(&self) -> Order<Origin> {
+        self.order.clone()
+    }
+
+    /// Puts a snapshot back, saving and redrawing as any other edit does.
+    pub(crate) fn restore(&mut self, saved: Order<Origin>, cx: &mut Context<Self>) {
+        self.edit(cx, |order| order.restore(saved));
+    }
+
+    /// Holds saving for the next launch while a mix preview borrows the
+    /// queue, so the preview pair never becomes the saved queue.
+    pub(crate) fn hold_saving(&mut self) {
+        self.held = true;
+    }
+
+    /// Lets saving go again and saves the queue as it stands, which is the
+    /// restored one once a preview hands it back.
+    pub(crate) fn release_saving(&mut self, cx: &mut Context<Self>) {
+        self.held = false;
+        self.remember(cx);
     }
 
     /// Makes `tracks` the queue, all of them queued from `origin`, and plays the one at `index`.

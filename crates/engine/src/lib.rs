@@ -378,6 +378,10 @@ impl Player for Handle {
             .context("cannot reach the playback engine")
     }
 
+    fn mixes(&self) -> bool {
+        true
+    }
+
     fn unline(&self) {
         self.commands.send(Command::Unline).ok();
     }

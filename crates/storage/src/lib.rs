@@ -143,6 +143,13 @@ const SCHEMA: &str = "
         to_gain_db REAL NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (scope, provider, playlist_id, from_track, to_track)
+    );
+    CREATE TABLE IF NOT EXISTS mix_playlists (
+        scope TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL,
+        PRIMARY KEY (scope, provider, playlist_id)
     );";
 
 #[derive(Clone)]
