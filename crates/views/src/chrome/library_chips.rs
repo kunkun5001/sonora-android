@@ -8,8 +8,8 @@ use ui::{ActiveTheme as _, Label, Text, scroll_main_to_top};
 /// Playlists and History as a row of chips along the top of the page, the way
 /// a phone library reads, since the sidebar that carries those rows in
 /// landscape is gone in portrait. It stands in the page's flow above the
-/// content rather than floating over it, and stays put while the page
-/// scrolls under it. No liked-songs entry: the sidebar has none either, on
+/// content rather than floating over it, and folds away with the rest of
+/// the portrait chrome as the page scrolls down. No liked-songs entry: the sidebar has none either, on
 /// any service.
 pub(crate) struct LibraryChips;
 
@@ -61,7 +61,7 @@ impl Render for LibraryChips {
                 current == Destination::History,
             ),
         ];
-        // Small chips in one row, scrolling sideways where a phone-width panel
+        // Chips in one row, scrolling sideways where a phone-width panel
         // cannot hold them all, so no label ever truncates. The side padding
         // is the page inset, so the first chip lines up with the hero and
         // cards under it.
@@ -69,7 +69,7 @@ impl Render for LibraryChips {
             .id("portrait-library-entries")
             .flex()
             .flex_none()
-            .gap_1p5()
+            .gap_2()
             .overflow_x_scroll()
             .px(cx.theme().metrics.inset)
             .pt_2()
@@ -85,7 +85,7 @@ impl Render for LibraryChips {
 }
 
 /// One library chip along the top of the page: its glyph beside its name, in
-/// a small pill.
+/// a pill sized for a thumb.
 fn entry(
     id: &'static str,
     icon: &'static str,
@@ -108,9 +108,9 @@ fn entry(
         .flex_none()
         .flex()
         .items_center()
-        .gap_1()
-        .px_3()
-        .py_1()
+        .gap_1p5()
+        .px_4()
+        .py_2()
         .rounded_full()
         .cursor_pointer()
         .bg(match active {
@@ -130,10 +130,10 @@ fn entry(
             svg()
                 .path(icons::path(icon))
                 .flex_none()
-                .size(px(14.))
+                .size(px(21.))
                 // An svg takes no colour from its parent; without this it paints
                 // in nothing.
                 .text_color(ink),
         )
-        .child(Label::new(label).text_size(theme.text(Text::Small)))
+        .child(Label::new(label).text_size(theme.text(Text::Body)))
 }

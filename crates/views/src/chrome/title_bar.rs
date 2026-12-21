@@ -21,9 +21,9 @@ use ui::{
     SubmenuState,
 };
 
-use crate::chrome::{SidebarRight, portrait};
 use crate::chrome::downloads::DownloadsButton;
 use crate::chrome::panels::{self, Look};
+use crate::chrome::{Chrome, SidebarRight, portrait};
 use crate::screens::search::SearchView;
 use crate::shared::cells;
 use crate::shared::marks::ProviderMark;
@@ -134,6 +134,10 @@ impl TitleBar {
         })
         .detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // The refresh and account buttons fold away with the portrait chrome
+        // as the page scrolls down, on the workspace's spring.
+        let chrome = Chrome::entity(cx);
+        cx.observe(&chrome, |_, _, cx| cx.notify()).detach();
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.observe(&Sonora::global(cx).session.clone(), |_, _, cx| cx.notify())
             .detach();
@@ -231,12 +235,17 @@ impl TitleBar {
         }
         // Portrait has its own search tab below, so a search field arranged into
         // the title bar stays out of the narrow bar there.
+        let away = portrait_away(window, cx);
         let drawn = panels::items(slot, cx)
             .into_iter()
             .filter(|item| !portrait(window) || *item != Item::Search)
             .map(|item| {
                 let element = match item {
-                    Item::Refresh => self.refresh(slot, turn, window, cx),
+                    // The refresh button folds away with the portrait chrome
+                    // as the page scrolls down, like the account button.
+                    Item::Refresh => self
+                        .refresh(slot, turn, window, cx)
+                        .map(|button| folded(button, away)),
                     Item::Search if panels::look(item, slot) != Look::Button => {
                         let width = panels::field_width(cx);
                         Some(
@@ -276,9 +285,7 @@ impl TitleBar {
             items.push(
                 MenuItem::new("toolbar-sidebar", t!("toolbar-sidebar"))
                     .checked(self.options.sidebar_open)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleSidebar), cx)
-                    }),
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)),
             );
         }
         if let Some(open) = self
@@ -545,6 +552,7 @@ impl Render for TitleBar {
         let end = self.items(Slot::TitleEnd, turn, window, cx);
         self.slots.settle();
         let menu = self.menu(window, cx);
+        let away = portrait_away(window, cx);
         let theme = cx.theme();
         let height = ui::snapped(theme.metrics.title_bar, window);
         let navigation = self.options.navigation;
@@ -702,7 +710,10 @@ impl Render for TitleBar {
                         .pr_3()
                         // The end slot stands right beside the account button, past the rule after
                         // the current screen's controls, so it stays put as they come and go.
-                        .when(navigation, |this| this.child(end).child(self.account(cx)))
+                        .when(navigation, |this| {
+                            this.child(end)
+                                .child(folded(self.account(cx).into_any_element(), away))
+                        })
                         .when_some(sidebar_right, |this, open| {
                             this.child(self.lyrics_toggle(open, cx))
                         }),
@@ -725,6 +736,27 @@ impl Render for TitleBar {
             })
             .children(menu)
     }
+}
+
+/// How far the portrait chrome has folded away in this window, 0 in
+/// landscape, where the chrome never folds.
+fn portrait_away(window: &Window, cx: &App) -> f32 {
+    match portrait(window) {
+        true => Chrome::chrome_away(cx),
+        false => 0.,
+    }
+}
+
+/// A title bar button folding away with the portrait chrome: it rises and
+/// fades as the page scrolls down, and takes no tap once it is gone.
+fn folded(button: AnyElement, away: f32) -> AnyElement {
+    div()
+        .relative()
+        .top(px(-8. * away))
+        .opacity(1. - away)
+        .when(away >= 1., |this| this.invisible())
+        .child(button)
+        .into_any_element()
 }
 
 /// Where AppKit's traffic lights sit for the current settings and a title bar of `height`,
