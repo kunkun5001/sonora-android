@@ -936,6 +936,14 @@ async fn engine_loop<F: Fetch>(
                     Ok(loaded) => loaded,
                     Err(error) => {
                         log::warn!("playback: cannot load {}: {error:#}", logged(&id));
+                        if !current_load {
+                            // what was fetched ahead never arrived, so the app
+                            // may ask again rather than waiting on a join that
+                            // was never lined up
+                            events
+                                .send(PlaybackEvent::PreloadFailed { id: id.clone() })
+                                .ok();
+                        }
                         if current_load {
                             announcing = None;
                             let plan = error.downcast_ref::<music::Unsubscribed>().copied();
@@ -1403,7 +1411,9 @@ impl Heard {
 struct Join<F: Fetch> {
     ended: TrackId,
     loaded: F::Loaded,
-    next: Option<(TrackId, Option<Duration>)>,
+    /// The track that follows, how long it is, and where in it the join
+    /// lands: a mixed join or a start offset lands part-way in, not at zero.
+    next: Option<(TrackId, Option<Duration>, Duration)>,
     at: u64,
 }
 
@@ -1429,6 +1439,11 @@ struct Mixing<F: Fetch> {
     /// The plan this transition is mixing by, kept so a seek can line the
     /// incoming track up again under the same plan.
     plan: Transition,
+    /// Where the outgoing track stands where the fade starts sounding, and
+    /// where the incoming one is heard from there, for the `MixStarted`
+    /// event the app shows the incoming track by.
+    from_at: Duration,
+    to_at: Duration,
 }
 
 impl<F: Fetch> Mixing<F> {
@@ -1509,7 +1524,10 @@ fn maybe_start_transition<F: Fetch>(
     }
     let (id, loaded, _) = queued.take()?;
     if fetch.spoiled(&loaded) {
-        *queued = Some((id, loaded, Some(plan)));
+        // what was fetched ahead broke, so it goes back to the app to fetch
+        // again while there is still time, rather than sitting lined up
+        // behind a join that can never mix
+        events.send(PlaybackEvent::PreloadFailed { id }).ok();
         return None;
     }
     let incoming = Playing::open_announcing(
@@ -1554,6 +1572,10 @@ fn maybe_start_transition<F: Fetch>(
         logged(&incoming.id),
         total as f64 / rate
     );
+    let from_at = current.length.map_or(Duration::ZERO, |length| {
+        length.saturating_sub(Duration::from_secs_f64(remaining as f64 / rate))
+    });
+    let to_at = incoming.base;
     Some(Mixing {
         incoming,
         converter,
@@ -1563,6 +1585,8 @@ fn maybe_start_transition<F: Fetch>(
         total,
         done: 0,
         plan,
+        from_at,
+        to_at,
     })
 }
 
@@ -1626,7 +1650,11 @@ fn complete_transition<F: Fetch>(
     incoming.base =
         incoming.base + Duration::from_secs_f64(held.done as f64 / f64::from(ended.rate.max(1)));
     incoming.offset = at;
-    let next = Some((incoming.id.clone(), fetch.length(&incoming.loaded)));
+    let next = Some((
+        incoming.id.clone(),
+        fetch.length(&incoming.loaded),
+        incoming.base,
+    ));
     incoming.announce(fetch, normalise, events);
     *joining = Some(Join {
         ended: ended.id,
@@ -1672,6 +1700,10 @@ fn audio_loop<F: Fetch>(
     let mut joining: Option<Join<F>> = None;
     let mut queued: Option<(TrackId, F::Loaded, Option<Transition>)> = None;
     let mut transition: Option<Mixing<F>> = None;
+    // A fade the decoder has begun but the output has not reached: the
+    // `MixStarted` event and the sample count it sounds at, held the way a
+    // join's events are, so the player switches where the fade is heard.
+    let mut mix_announce: Option<(u64, PlaybackEvent)> = None;
     let mut playing = false;
     let mut reported_at = Instant::now();
     // The job found behind a run of seeks, which goes next.
@@ -1710,6 +1742,13 @@ fn audio_loop<F: Fetch>(
             other => other,
         });
 
+        if let Some((at, _)) = &mix_announce
+            && cue.played() >= *at
+        {
+            let (_, event) = mix_announce.take().unwrap_or_else(|| unreachable!());
+            events.send(event).ok();
+        }
+
         if let Some(join) = &joining
             && cue.played() >= join.at
         {
@@ -1717,22 +1756,19 @@ fn audio_loop<F: Fetch>(
             joins
                 .send(Joined {
                     ended: ended.clone(),
-                    next: next.as_ref().map(|(id, _)| id.clone()),
+                    next: next.as_ref().map(|(id, _, _)| id.clone()),
                 })
                 .ok();
             events.send(PlaybackEvent::Ended { id: Some(ended) }).ok();
             heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
             match next {
-                Some((id, duration)) => {
+                Some((id, duration, at)) => {
                     if let Some(following) = &current {
                         paced.follow_rate(following.rate);
                     }
                     announce_length(&events, &id, duration);
                     events
-                        .send(PlaybackEvent::Playing {
-                            id: Some(id),
-                            at: Duration::ZERO,
-                        })
+                        .send(PlaybackEvent::Playing { id: Some(id), at })
                         .ok();
                 }
                 None => playing = false,
@@ -1765,6 +1801,7 @@ fn audio_loop<F: Fetch>(
                     queued = None;
                     joining = None;
                     transition = None;
+                    mix_announce = None;
                     written = 0;
                     current = Playing::open(fetch.as_ref(), &id, loaded, at, 0, normalise, &events);
                     heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
@@ -1820,8 +1857,8 @@ fn audio_loop<F: Fetch>(
                             normalise,
                             &events,
                         );
-                        if current.is_some() {
-                            join.next = Some((id, duration));
+                        if let Some(opened) = &current {
+                            join.next = Some((id, duration, opened.base));
                         }
                     }
                     _ => queued = Some((id, loaded, plan)),
@@ -1837,12 +1874,14 @@ fn audio_loop<F: Fetch>(
                 Job::Unqueue => {
                     queued = None;
                     transition = None;
+                    mix_announce = None;
                 }
                 Job::Stop => {
                     current = None;
                     queued = None;
                     joining = None;
                     transition = None;
+                    mix_announce = None;
                     heard.set(None);
                     written = 0;
                     playing = false;
@@ -1877,6 +1916,7 @@ fn audio_loop<F: Fetch>(
                     }
                 }
                 Job::Seek(position) if joining.is_some() => {
+                    mix_announce = None;
                     // The decoder has run past the end of the track still being heard, onto the
                     // one queued behind it or onto nothing. The seek is in the heard track, so
                     // that track reopens and the next one goes back in the queue.
@@ -1908,6 +1948,7 @@ fn audio_loop<F: Fetch>(
                     cue.arm();
                 }
                 Job::Seek(position) => {
+                    mix_announce = None;
                     // A seek abandons the transition and lines the incoming track
                     // up again, so it can fade in at the new end instead.
                     if let Some(held) = transition.take()
@@ -1986,6 +2027,22 @@ fn audio_loop<F: Fetch>(
         {
             transition =
                 maybe_start_transition(fetch.as_ref(), held, &mut queued, normalise, &events);
+            if let Some(mixing) = &transition {
+                // the fade sounds where the queue has got to, a few seconds
+                // behind the decoder; the event waits for that sample
+                mix_announce = Some((
+                    written + paced.held_back() as u64,
+                    PlaybackEvent::MixStarted {
+                        from: held.id.clone(),
+                        to: mixing.incoming.id.clone(),
+                        at: mixing.to_at,
+                        from_at: mixing.from_at,
+                        fade: Duration::from_secs_f64(
+                            mixing.total as f64 / f64::from(held.rate.max(1)),
+                        ),
+                    },
+                ));
+            }
         }
 
         if transition.as_ref().is_some_and(|held| held.total == 0)
@@ -2064,7 +2121,7 @@ fn audio_loop<F: Fetch>(
                     normalise,
                     &events,
                 );
-                current.as_ref().map(|_| (id, duration))
+                current.as_ref().map(|opened| (id, duration, opened.base))
             });
             // A track that follows is written straight in behind this one, so the resampler
             // carries on across the join, as one signal at the same format or a new span at
@@ -2099,7 +2156,13 @@ fn audio_loop<F: Fetch>(
                     // The incoming track ran out inside the fade. The current
                     // one carries on alone rather than being cut for a track
                     // that is already over.
-                    true => transition = None,
+                    true => {
+                        transition = None;
+                        // a fade that never sounded is never announced; one
+                        // already heard keeps its announcement, and the end
+                        // of the current track settles the display
+                        mix_announce = None;
+                    }
                     false => {
                         mix_into(
                             &mut samples,

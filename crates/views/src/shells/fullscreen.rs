@@ -39,7 +39,9 @@ use crate::shared::shell_swap::{
     COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
     ShellDrag, ShellScrub, ShellSwap,
 };
-use crate::shared::track_preview::{SideSettle, preview_card, preview_opacity, preview_track};
+use crate::shared::track_preview::{
+    SideSettle, mix_pose, preview_card, preview_opacity, preview_track,
+};
 use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::visualizer::{SpectrumLook, SpectrumView, VisualizerDrive};
 use crate::shared::volume::{
@@ -66,6 +68,9 @@ const COVER_MIN: f32 = 96.;
 const COVER_MAX: f32 = 520.;
 const COVER_MAX_REST: f32 = 560.;
 const COVER_LAYER_PAD: f32 = 2.;
+/// How far the incoming title travels in from the right as a mixed join
+/// starts, while its cover slides in beside the outgoing one.
+const MIX_TITLE_TRAVEL: f32 = 28.;
 /// The page's own `gap_5`, bottom padding and the meta block's `gap_1`, in rems, so the cover can be
 /// fitted against the room actually left over. GPUI's spacing scale is a quarter rem a step.
 const COLUMN_GAP: f32 = 1.25;
@@ -144,6 +149,19 @@ const PULL_LOCK: Pixels = px(LOCK_SLOP);
 /// double click, a little past the second pull a listener might make at once.
 const PULL_CLICK_GUARD: Duration = Duration::from_millis(400);
 const SPRING_STALL: Duration = Duration::from_millis(64);
+
+/// Where the big cover stands this frame and how it is drawn: its layout
+/// side, the raster it is drawn at, the side it presents as, and whether
+/// the room is narrow, a pull may start on it, or a mixed join's pair of
+/// covers stands over its place instead.
+struct CoverPlace {
+    layout_side: Pixels,
+    raster_side: Pixels,
+    presented_side: Pixels,
+    narrow: bool,
+    pullable: bool,
+    veiled: bool,
+}
 
 pub struct FullscreenView {
     playback: Entity<Playback>,
@@ -745,15 +763,15 @@ impl FullscreenView {
         cx.notify();
     }
 
-    fn artwork(
-        &mut self,
-        layout_side: Pixels,
-        raster_side: Pixels,
-        presented_side: Pixels,
-        narrow: bool,
-        pullable: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn artwork(&mut self, place: CoverPlace, cx: &mut Context<Self>) -> impl IntoElement {
+        let CoverPlace {
+            layout_side,
+            raster_side,
+            presented_side,
+            narrow,
+            pullable,
+            veiled,
+        } = place;
         // The cover leaves the player bar with that cover's tight corners, which round out to
         // its own as it lands, and tighten again on the way back. A panel coming or going only
         // scales it between two sizes of its own, so it keeps its own corners the whole way.
@@ -803,9 +821,10 @@ impl FullscreenView {
         // As the player opens, its cover comes into view with the rest of it while it flies. Below
         // `Room::Wide` it is the bar's own cover rising whole out of the bar beside controls that
         // stay put.
-        let fade = match narrow {
-            true => 1.,
-            false => ShellSwap::global(cx).fade,
+        let fade = match (narrow, veiled) {
+            (_, true) => 0.,
+            (true, false) => 1.,
+            (false, false) => ShellSwap::global(cx).fade,
         };
         let cover = div()
             .id("fullscreen-artwork")
@@ -2442,6 +2461,14 @@ impl Render for FullscreenView {
                     .into_any_element(),
             )
         });
+        // A mixed join sounding now: the two covers stand paired over the
+        // playing cover's place, as Spotify shows one, while the title and
+        // the seek bar already belong to the incoming track. A panel, a
+        // swipe, a shell move or reduced motion leaves the switch plain.
+        let mix = self.playback.read(cx).mix_showing();
+        let pose = mix
+            .as_ref()
+            .map(|showing| mix_pose(showing.elapsed, showing.fade));
         let split = !narrow && self.panel.is_some();
         self.watch(window, cx);
         // The zone along the bottom is gone from `Room::Wide` up and never says the pointer left.
@@ -2450,6 +2477,66 @@ impl Render for FullscreenView {
         }
         let idle = self.hidden(window, cx);
         let switching = self.switching(window, cx);
+        let mix_covers = match (&mix, pose) {
+            (Some(showing), Some(pose))
+                if !split
+                    && side_forward.is_none()
+                    && self.on_show
+                    && switching == 0.
+                    && !cx.reduce_motion()
+                    && self.cover_bounds.get().size.width > Pixels::ZERO =>
+            {
+                if pose.moving && matches!(self.playback.read(cx).state(), PlaybackState::Playing) {
+                    window.request_animation_frame();
+                }
+                let cover = self.cover_bounds.get();
+                let origin = self.root_origin.get();
+                let side = cover.size.width;
+                let centre = gpui::point(
+                    cover.left() - origin.x + side / 2.,
+                    cover.top() - origin.y + cover.size.height / 2.,
+                );
+                let place = |track: &music::Track, scale: f32, x: f32, opacity: f32| {
+                    let art = self
+                        .cover
+                        .read(cx)
+                        .large_for_track(track, cx)
+                        .map(SharedString::from)
+                        .or_else(|| track.cover.clone().map(SharedString::from));
+                    let sized = side * scale;
+                    div()
+                        .absolute()
+                        .left(centre.x + side * x - sized / 2.)
+                        .top(centre.y - sized / 2.)
+                        .opacity(opacity)
+                        .child(
+                            Artwork::new(art)
+                                .size(sized)
+                                .corner_radius(theme.radius * 2. * scale),
+                        )
+                        .into_any_element()
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(place(
+                            &showing.from,
+                            pose.from_scale,
+                            pose.from_x,
+                            pose.from_opacity,
+                        ))
+                        .child(place(&showing.to, pose.to_scale, pose.to_x, 1.))
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
+        let mix_veiled = mix_covers.is_some();
+        let mix_enter = match mix_veiled {
+            true => pose.map_or(1., |pose| pose.enter),
+            false => 1.,
+        };
         let leaving = self.leaving.as_mut().map(|leaving| {
             leaving
                 .follow(0., PANEL_LEAVE, SPRING_REST, window, cx)
@@ -2861,11 +2948,14 @@ impl Render for FullscreenView {
                         // holds still while the panel beside it enters.
                         .when(!split, |this| this.entering(switching))
                         .child(self.artwork(
-                            side,
-                            raster_side,
-                            presented_side,
-                            narrow,
-                            pullable,
+                            CoverPlace {
+                                layout_side: side,
+                                raster_side,
+                                presented_side,
+                                narrow,
+                                pullable,
+                                veiled: mix_veiled,
+                            },
                             cx,
                         ))
                         // The title and artist travel with the cover when a panel
@@ -2875,9 +2965,16 @@ impl Render for FullscreenView {
                         // under the cover like the wide player.
                         .map(|this| match narrow && !portrait_cover {
                             false => this.child(lifted(
-                                Flight::new("fullscreen-meta", self.meta(hide, lift, cx))
-                                    .unscaled()
-                                    .follows(self.switch.is_some()),
+                                Flight::new(
+                                    "fullscreen-meta",
+                                    div()
+                                        .relative()
+                                        .left(px(MIX_TITLE_TRAVEL * (1. - mix_enter)))
+                                        .opacity(0.2 + 0.8 * mix_enter)
+                                        .child(self.meta(hide, lift, cx)),
+                                )
+                                .unscaled()
+                                .follows(self.switch.is_some()),
                                 // The column's own layer would clip the line while it
                                 // is still outside the column's new bounds.
                                 self.on_show,
@@ -3055,6 +3152,7 @@ impl Render for FullscreenView {
             })
             .children(self.menu(cx))
             .children(side_preview)
+            .children(mix_covers)
             .child(self.pull_tracker(cx))
             .child({
                 let zoom = self.cover_zoom.clone();

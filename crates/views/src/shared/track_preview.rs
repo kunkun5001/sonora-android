@@ -204,3 +204,98 @@ pub(crate) fn preview_card(
                 ),
         )
 }
+
+/// How long the covers take to settle side by side as a mixed join starts,
+/// and for the incoming one to take the whole place as it ends. A fade
+/// shorter than twice this spends half of itself on each.
+const MIX_SETTLE: f32 = 0.7;
+/// How wide each cover stands beside the other, as a share of the playing
+/// cover's side, and how far each centre sits from the middle.
+const MIX_PAIR_SCALE: f32 = 0.46;
+const MIX_PAIR_X: f32 = 0.26;
+/// Where a cover enters from and leaves to, in cover sides from the middle.
+const MIX_OFF_X: f32 = 0.78;
+
+/// Where the two covers stand while a mixed join sounds, the way Spotify
+/// shows one: the outgoing cover shrinks and steps left, the incoming one
+/// slides in beside it, the pair stands through the fade, and at the end
+/// the incoming cover grows back to the whole place while the outgoing one
+/// leaves. Scales and offsets are shares of the playing cover's side, the
+/// offset from its centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MixPose {
+    pub from_scale: f32,
+    pub from_x: f32,
+    pub from_opacity: f32,
+    pub to_scale: f32,
+    pub to_x: f32,
+    /// How far the incoming title has arrived, 0 to 1.
+    pub enter: f32,
+    /// Whether the covers are still travelling, rather than standing paired.
+    pub moving: bool,
+}
+
+/// The pose `elapsed` into a fade of `fade`.
+pub(crate) fn mix_pose(elapsed: std::time::Duration, fade: std::time::Duration) -> MixPose {
+    let fade = fade.as_secs_f32();
+    let elapsed = elapsed.as_secs_f32().clamp(0., fade.max(0.));
+    let settle = MIX_SETTLE.min(fade / 2.).max(f32::EPSILON);
+    let enter = smooth(elapsed / settle);
+    let leave = smooth((elapsed - (fade - settle)) / settle);
+    MixPose {
+        from_scale: lerp(1., MIX_PAIR_SCALE, enter),
+        from_x: lerp(lerp(0., -MIX_PAIR_X, enter), -MIX_OFF_X, leave),
+        from_opacity: 1. - leave,
+        to_scale: lerp(MIX_PAIR_SCALE, 1., leave),
+        to_x: lerp(lerp(MIX_OFF_X, MIX_PAIR_X, enter), 0., leave),
+        enter,
+        moving: enter < 1. || (leave > 0. && leave < 1.),
+    }
+}
+
+/// A share eased at both ends, held inside 0 to 1.
+fn smooth(share: f32) -> f32 {
+    let share = share.clamp(0., 1.);
+    share * share * (3. - 2. * share)
+}
+
+fn lerp(from: f32, to: f32, share: f32) -> f32 {
+    from + (to - from) * share
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_mix_starts_on_the_outgoing_cover_and_ends_on_the_incoming() {
+        let start = mix_pose(Duration::ZERO, Duration::from_secs(5));
+        assert_eq!(start.from_scale, 1.);
+        assert_eq!(start.from_x, 0.);
+        assert_eq!(start.enter, 0.);
+
+        let end = mix_pose(Duration::from_secs(5), Duration::from_secs(5));
+        assert_eq!(end.to_scale, 1.);
+        assert_eq!(end.to_x, 0.);
+        assert_eq!(end.from_opacity, 0.);
+        assert!(!end.moving);
+    }
+
+    #[test]
+    fn the_covers_stand_paired_through_the_middle_of_a_fade() {
+        let middle = mix_pose(Duration::from_millis(2500), Duration::from_secs(5));
+        assert_eq!(middle.from_scale, MIX_PAIR_SCALE);
+        assert_eq!(middle.to_scale, MIX_PAIR_SCALE);
+        assert_eq!(middle.from_x, -MIX_PAIR_X);
+        assert_eq!(middle.to_x, MIX_PAIR_X);
+        assert!(!middle.moving);
+    }
+
+    #[test]
+    fn a_short_fade_still_lands_on_the_incoming_cover() {
+        let end = mix_pose(Duration::from_millis(500), Duration::from_millis(500));
+        assert_eq!(end.to_scale, 1.);
+        assert_eq!(end.to_x, 0.);
+    }
+}

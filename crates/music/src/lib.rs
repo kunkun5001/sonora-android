@@ -922,6 +922,26 @@ pub enum PlaybackEvent {
     Ended {
         id: Option<TrackId>,
     },
+    /// A mixed join has started sounding: `from` is fading into `to`, which
+    /// is heard from `at` while `from` stands at `from_at`, over `fade`.
+    /// Sent where the fade is heard, not where the decoder began it, so the
+    /// player can show `to` from here and meet the ordinary `Ended` and
+    /// `Playing` when the fade completes. Only Sonora's own engine mixes, so
+    /// only it sends this.
+    MixStarted {
+        from: TrackId,
+        to: TrackId,
+        at: Duration,
+        from_at: Duration,
+        fade: Duration,
+    },
+    /// Fetching `id` ahead failed, or what was fetched broke before it could
+    /// join. Nothing that is playing is affected; the app may ask again, and
+    /// a join that never lines up falls back to loading the track at the end
+    /// of the one before it.
+    PreloadFailed {
+        id: TrackId,
+    },
     /// The engine went back from `id` to the track before it, as another app of the service
     /// asked. That track already plays, and the queue steps back to it.
     SteppedBack {
@@ -981,7 +1001,10 @@ impl PlaybackEvent {
             | Self::SteppedBack { id }
             | Self::Unavailable { id, .. }
             | Self::Throttled { id } => id.as_ref(),
-            Self::Signal { id, .. } => Some(id),
+            Self::Signal { id, .. } | Self::PreloadFailed { id } => Some(id),
+            // the track still playing, so the event reaches the app that
+            // shows it rather than reading as news about another track
+            Self::MixStarted { from, .. } => Some(from),
             _ => None,
         }
     }
