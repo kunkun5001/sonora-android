@@ -355,6 +355,22 @@ impl Render for IosShell {
             .pl(insets.left)
             .pr(insets.right)
             .child(self.root.clone())
+            // The band below the safe area carries the foot material itself
+            // to the screen's edge, the same backdrop blur and near-opaque
+            // tint the tab bar stands on, rather than flat page colour, so
+            // the material reads as one piece past the home indicator.
+            .when(insets.bottom > px(0.), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(insets.bottom)
+                        .backdrop_blur(px(18.))
+                        .bg(theme.background.opacity(0.98)),
+                )
+            })
             .children(log_panel)
             .child(
                 // Below the header row, clear of the account button it used
