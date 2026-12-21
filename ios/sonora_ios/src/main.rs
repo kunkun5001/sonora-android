@@ -305,13 +305,32 @@ impl Render for IosShell {
                         .child(div().text_color(theme.foreground).child("Sonora iOS log"))
                         .child(
                             div()
-                                .id("ios-log-copy")
-                                .px_2()
-                                .text_color(theme.foreground)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                }))
-                                .child("Copy"),
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("ios-log-copy")
+                                        .px_2()
+                                        .text_color(theme.foreground)
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.clone(),
+                                            ));
+                                        }))
+                                        .child("Copy"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ios-log-close")
+                                        .px_2()
+                                        .text_color(theme.foreground)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_log = false;
+                                            cx.notify();
+                                        }))
+                                        .child("Close"),
+                                ),
                         ),
                 )
                 .child(
@@ -327,11 +346,16 @@ impl Render for IosShell {
         });
         div()
             .size_full()
+            // The inset padding stands outside the root, so paint it the page
+            // colour: left clear it read as a black band under the tab bar,
+            // where the foot material ends at the safe area.
+            .bg(theme.background)
             .pt(insets.top)
             .pb(insets.bottom)
             .pl(insets.left)
             .pr(insets.right)
             .child(self.root.clone())
+            .children(log_panel)
             .child(
                 // Below the header row, clear of the account button it used
                 // to cover in the top-right corner.
@@ -354,7 +378,6 @@ impl Render for IosShell {
                     }))
                     .child("log"),
             )
-            .children(log_panel)
     }
 }
 
@@ -425,7 +448,8 @@ fn main() {
             Arc::new(lyric_sources::unison::Unison::new(lyrics_http.clone())),
             Arc::new(lyric_sources::lrclib::LrcLib::new(lyrics_http.clone())),
             Arc::new(lyric_sources::kugou::Kugou::new(lyrics_http.clone())),
-            Arc::new(lyric_sources::netease::NetEase::new(lyrics_http)),
+            Arc::new(lyric_sources::netease::NetEase::new(lyrics_http.clone())),
+            Arc::new(lyric_sources::genius::Genius::new(lyrics_http)),
         ];
 
         state::init(cx, io, database, providers, local_provider, lyrics);
