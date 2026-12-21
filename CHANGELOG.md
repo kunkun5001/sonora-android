@@ -78,6 +78,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when let go short, instead of firing mid-drag.
 - Scrubbing the portrait player no longer jumps or trails the finger on release.
 - Android's system theme follows the device's dark or light mode.
+- The portrait player's bottom buttons clear the screen's rounded corners.
 ## [0.55.1] - 2026-12-20
 
 ### Added
