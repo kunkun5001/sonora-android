@@ -176,6 +176,7 @@ impl Render for SessionCode {
         let copied = code.clone();
 
         Modal::new("session-code", t!("devices-session-code-title"))
+            .sheet()
             .focus(self.focus.handle())
             .w(cx.theme().metrics.cover * WIDTH)
             .detail(detail)

@@ -80,7 +80,18 @@ impl Render for ThemeInvite {
         self.focus.enter(window, cx);
 
         let theme = *cx.theme();
-        let frame = framed(PREVIEW);
+        // In a portrait window the dialog is a sheet nearly the window's width,
+        // so the preview shrinks to the room its body padding leaves rather
+        // than running past the sheet's edges on a narrow phone.
+        let viewport = window.viewport_size();
+        let scale = match viewport.height > viewport.width {
+            true => {
+                let room = viewport.width - theme.metrics.inset * 2. - px(16.) - BORDER * 2.;
+                PREVIEW.min(f32::from(room) / f32::from(framed(1.).width))
+            }
+            false => PREVIEW,
+        };
+        let frame = framed(scale);
         let palettes = family
             .variants
             .iter()
@@ -106,7 +117,7 @@ impl Render for ThemeInvite {
                     .rounded(theme.radius)
                     .border_1()
                     .border_color(theme.border)
-                    .child(sliced(&palettes, theme.radius, PREVIEW)),
+                    .child(sliced(&palettes, theme.radius, scale)),
             )
             .when(family.variants.len() > 1, |preview| {
                 preview.child(
@@ -121,6 +132,7 @@ impl Render for ThemeInvite {
             "theme-install",
             t!("theme-install-title", name = &family.name),
         )
+        .sheet()
         .focus(self.focus.handle())
         // the modal pads its body by twice `pad` on each side, so the preview lines up with
         // the title and the buttons

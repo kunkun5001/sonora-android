@@ -3,6 +3,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, MouseButton, Render, Window, div, px, svg};
 use input::OpenSearch;
 use router::{Destination, LibraryTab, SettingsPage, navigate, trail};
+use state::Sonora;
 use ui::{ActiveTheme as _, Label, Text, scroll_main_to_top};
 
 /// The portrait phone tab bar: Home, Search, Library and Services along the foot,
@@ -17,6 +18,14 @@ impl BottomTabs {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let trail = trail(cx);
         cx.observe(&trail, |_, _, cx| cx.notify()).detach();
+        // The library tab opens the page last opened for the provider in use, so a
+        // provider switch or a newly remembered page redraws its destination.
+        let (session, settings) = {
+            let sonora = Sonora::global(cx);
+            (sonora.session.clone(), sonora.settings.clone())
+        };
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         Self
     }
 }
@@ -25,6 +34,23 @@ impl Render for BottomTabs {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let current = trail(cx).read(cx).current();
+        // The library tab reopens the page last opened for the provider in use.
+        let library_tab = {
+            let sonora = Sonora::global(cx);
+            let session = sonora.session.read(cx);
+            let slug = match session.local_only() {
+                true => session.local_slug(),
+                false => session
+                    .provider_slug()
+                    .unwrap_or_else(|| session.local_slug()),
+            };
+            sonora
+                .settings
+                .read(cx)
+                .library_tab(slug)
+                .and_then(LibraryTab::from_id)
+                .unwrap_or(LibraryTab::Songs)
+        };
         let tabs: [(&str, &str, &str, Destination, bool); 4] = [
             (
                 "portrait-tab-home",
@@ -44,7 +70,7 @@ impl Render for BottomTabs {
                 "portrait-tab-library",
                 "icons/library-big.svg",
                 "sidebar-library",
-                Destination::Library(LibraryTab::Songs),
+                Destination::Library(library_tab),
                 matches!(current, Destination::Library(_)),
             ),
             (

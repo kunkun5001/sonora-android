@@ -123,6 +123,7 @@ impl Render for JamInvite {
         };
 
         Modal::new("jam-invite", title)
+            .sheet()
             .focus(self.focus.handle())
             .when(count > 0, |modal| {
                 modal.detail(t!("devices-jam-invite-detail", count = count))
@@ -317,6 +318,7 @@ impl Render for JamCode {
         };
 
         Modal::new("jam-code", title)
+            .sheet()
             .focus(self.focus.handle())
             .child(
                 div()
