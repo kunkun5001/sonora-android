@@ -3,18 +3,14 @@ name: Android APK (Quest arm64)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, portrait-phone-ui]
 
 permissions:
   contents: read
 
-concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   GPUI_REPO: https://github.com/sonorahq/gpui.git
-  GPUI_REF: 469cee3ae1d5b6156f77a36ec01c3a60b94b6997
+  GPUI_REF: db57a0a9606b454484316940813be1b80ab10b35
   NDK_VERSION: 28.0.13004108
   RUST_TOOLCHAIN: 1.100.0
   # Override gpui/rust-toolchain.toml (pins 1.98.1, which lacks DropGuard
@@ -125,6 +121,16 @@ jobs:
             -o crates/gpui_android/android/app/src/main/jniLibs \
             build -p gpui_android --features sonora --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('sonora-src/android/gpui_android/android/settings.gradle.kts', 'sonora-src/android/gpui_android/android/app/build.gradle.kts', 'sonora-src/android/gpui_android/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-
+
       - name: Assemble APK (fixed key if secrets set, else debug-signed; targetSdk 32)
         working-directory: gpui/crates/gpui_android/android
         env:
@@ -145,7 +151,15 @@ jobs:
           curl -sL -o gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v8.10.0/gradle/wrapper/gradle-wrapper.jar
           echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
+          attempt=1
+          until ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"; do
+            if [ "$attempt" -ge 3 ] || ! grep -qiE '429|too many requests|rate.?limit' "$GITHUB_WORKSPACE/gradle-build.log"; then
+              exit 1
+            fi
+            echo "Maven rate limit (attempt $attempt); retrying gradle in $((attempt * 60))s"
+            sleep $((attempt * 60))
+            attempt=$((attempt + 1))
+          done
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
           ls -lh "$GITHUB_WORKSPACE/sonora-quest-arm64.apk"
 
