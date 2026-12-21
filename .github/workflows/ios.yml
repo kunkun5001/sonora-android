@@ -98,6 +98,7 @@ jobs:
           cp gpui/target/aarch64-apple-ios/release/sonora_ios Payload/Sonora.app/sonora_ios
           chmod +x Payload/Sonora.app/sonora_ios
           cp sonora-src/ios/app/Info.plist Payload/Sonora.app/Info.plist
+          python3 sonora-src/scripts/generate-icons.py --ios Payload/Sonora.app
           zip -r sonora-unsigned.ipa Payload
           ls -lh sonora-unsigned.ipa
           unzip -l sonora-unsigned.ipa
