@@ -15,7 +15,7 @@ use music::vault::Vault;
 use music::{
     Analyzer, Ask, Contributor, Features, ItemId, Meter, MusicApi, PlaybackConfig,
     PlaybackEvent as BackendEvent, PlaybackEvents, PlaybackFactory, Player, Quality, RadioSeed,
-    Spectrum, Track, TrackId, TrackSignal, Transcode, Tuning,
+    Spectrum, Track, TrackId, TrackSignal, Transcode, Transition, Tuning,
 };
 use ui::{Pin, PinKind};
 
@@ -69,6 +69,7 @@ use crate::queue::{Queue, QueuePlacement};
 use serde::{Deserialize, Serialize};
 
 use crate::devices::{collection_of, lined_up, recent_queue};
+use crate::mix_transitions::{MixPairs, MixTransitions, scope as mix_scope};
 use crate::{
     AppSettings, Devices, Elsewhere, Equalizer, Io, Network, Outcome, QueueKind, QueuePosition,
     Session, SessionEvent, SessionState, Shelf, Sonora, Target, Toast, Toasts,
@@ -90,12 +91,12 @@ const STALE_POSITIONS: u8 = 2;
 /// settles on the packet holding the target, a few tens of milliseconds early at most; showing
 /// the target keeps a lyric clicked at its first word on that line, not the one before.
 const SEEK_SNAP: Duration = Duration::from_millis(100);
-/// How far before the end the next track is fetched and lined up. The
-/// transition experiment fades over the last five seconds and the decoder runs
-/// a few seconds ahead of what is heard, so the fetch needs this much room to
-/// land before the fade starts; a fade that cannot start falls back to the
-/// gapless join.
-const PRELOAD_BEFORE_END: Duration = Duration::from_secs(16);
+/// How far before the end the next track is fetched and lined up for a gapless
+/// join. A mixed join asks earlier: its fade, its end trim and five seconds of
+/// room for the fetch to land, since the decoder runs a few seconds ahead of
+/// what is heard and a fade that cannot start falls back to the gapless join.
+const PRELOAD_BEFORE_END: Duration = Duration::from_secs(10);
+const TRANSITION_ROOM: Duration = Duration::from_secs(5);
 const SKIP_DEBOUNCE: Duration = Duration::from_millis(250);
 const RESTART_WINDOW: Duration = Duration::from_secs(3);
 /// How long a radio station has to have played before its end counts as a dropped connection
@@ -174,11 +175,20 @@ impl Warm {
     }
 }
 
-/// A track the engine was asked to fetch ahead, and whether it was also lined up to follow the
-/// current one gaplessly.
+/// A track the engine was asked to fetch ahead, whether it was also lined up to
+/// follow the current one, and how that join is mixed, if it is.
 struct Preloaded {
     id: TrackId,
     segue: bool,
+    transition: Option<Transition>,
+}
+
+/// One playlist's mix transitions, held in memory while it plays. The key is the
+/// scope, provider and playlist they were loaded for, so a stale load is never
+/// judged against another playlist or account.
+struct MixLoaded {
+    key: (String, String, String),
+    pairs: MixPairs,
 }
 
 /// The position shown between the engine's reports. It runs on wall time from `reset` and is
@@ -740,6 +750,15 @@ pub struct Playback {
     sliding: Option<Slide>,
     normalisation: bool,
     gapless: bool,
+    crossfade: bool,
+    crossfade_seconds: f32,
+    /// The per-pair mix transitions in `state.sqlite`.
+    mix: MixTransitions,
+    /// The playing playlist's pairs, once loaded.
+    mix_loaded: Option<MixLoaded>,
+    /// The playlist whose pairs are being loaded, so one load runs at a time.
+    mix_loading: Option<(String, String, String)>,
+    mix_task: Option<Task<()>>,
     transcode: Transcode,
     quality: Quality,
     /// Whether tracks that played are cached in `vault`, so playing one again downloads nothing.
@@ -869,6 +888,7 @@ impl Playback {
         queue: Entity<Queue>,
         settings: Entity<AppSettings>,
         equalizer: &Entity<Equalizer>,
+        database: storage::Database,
         cx: &mut Context<Self>,
     ) -> Self {
         // An engine can run a program of its own, as Soloist does. Letting go of the engine
@@ -933,6 +953,8 @@ impl Playback {
         cx.observe(&queue, |this, _, cx| {
             this.continue_station(cx);
             this.suggest_similar(false, cx);
+            this.ensure_mix_loaded(cx);
+            this.refresh_preload_plan(cx);
             if let Some(engine) = this.active_engine() {
                 this.line_up(engine, cx);
             }
@@ -942,6 +964,8 @@ impl Playback {
         let level = settings.read(cx).volume();
         let normalisation = settings.read(cx).normalisation();
         let gapless = settings.read(cx).gapless();
+        let crossfade = settings.read(cx).crossfade();
+        let crossfade_seconds = settings.read(cx).crossfade_seconds();
         let transcode = settings.read(cx).transcode();
         let quality = settings.read(cx).quality();
         let keep_tracks = settings.read(cx).keep_tracks();
@@ -969,6 +993,12 @@ impl Playback {
             sliding: None,
             normalisation,
             gapless,
+            crossfade,
+            crossfade_seconds,
+            mix: MixTransitions::new(database),
+            mix_loaded: None,
+            mix_loading: None,
+            mix_task: None,
             transcode,
             quality,
             keep_tracks,
@@ -1377,10 +1407,10 @@ impl Playback {
     /// Fetches a track ahead, as when the pointer rests on its row, so playing it starts at
     /// once. Asked once per track; the current track is never preloaded.
     pub fn preload(&mut self, track: &Track) {
-        self.preload_internal(track, false);
+        self.preload_internal(track, false, None);
     }
 
-    fn preload_internal(&mut self, track: &Track, segue: bool) {
+    fn preload_internal(&mut self, track: &Track, segue: bool, transition: Option<Transition>) {
         if !ListenMode::of(Some(track)).fetches_ahead() {
             return;
         }
@@ -1397,21 +1427,21 @@ impl Playback {
         // the current track does not play through would join it to whatever that engine last
         // held, and the load that follows would resume that track instead of this one.
         let segue = segue && id.plays_locally() == self.local_active();
-        if self
-            .preloaded
-            .as_ref()
-            .is_some_and(|held| held.id == *id && (held.segue || !segue))
-        {
+        let transition = segue.then_some(transition).flatten();
+        if self.preloaded.as_ref().is_some_and(|held| {
+            held.id == *id && (held.segue || !segue) && (!segue || held.transition == transition)
+        }) {
             return;
         }
         self.preloaded = Some(Preloaded {
             id: id.clone(),
             segue,
+            transition,
         });
         let Some(engine) = self.engine_for(id) else {
             return;
         };
-        if let Err(error) = engine.preload(id, segue) {
+        if let Err(error) = engine.preload_transition(id, segue, transition) {
             self.preloaded = None;
             log::warn!("playback: cannot preload {}: {error:#}", track.name);
         }
@@ -2524,43 +2554,224 @@ impl Playback {
         }
     }
 
-    /// Lines the next track up behind the current one once it is near its end, so a gapless
-    /// engine can join them. An engine that fetched it already only queues it here.
-    fn preload_next(&mut self, position: Duration, cx: &Context<Self>) {
+    /// Lines the next track up behind the current one once it is near its end, so
+    /// the engine can join them, mixed as the pair or the crossfade setting says
+    /// or gaplessly. A mixed join lines up earlier, by its fade, its trim and
+    /// room for the fetch. An engine that fetched the track already only queues
+    /// it here.
+    fn preload_next(&mut self, position: Duration, cx: &mut Context<Self>) {
         let Some(duration) = self.track.as_ref().map(|track| track.duration) else {
             return;
         };
-        if duration.is_zero()
-            || self.state != PlaybackState::Playing
-            || duration.saturating_sub(position) > PRELOAD_BEFORE_END
-        {
+        if duration.is_zero() || self.state != PlaybackState::Playing {
             return;
         }
-        self.preload_upcoming(true, cx);
-    }
-
-    /// Asks the engine to fetch the next track, borrowing it from the queue.
-    /// With `segue` it also queues that track for gapless playback near the end of the current track.
-    fn preload_upcoming(&mut self, segue: bool, cx: &Context<Self>) {
-        let queue = self.queue.clone();
-        let queue = queue.read(cx);
-        let next = match self.repeat {
-            // nothing plays after the track a sleep request ends on
-            _ if self.sleep == Some(Sleep::EndOfTrack) => None,
-            Repeat::One => None,
-            // the end of the queue wraps to its first playable song, which `advance` rewinds to
-            Repeat::All if queue.ahead() == 0 => queue
-                .past()
-                .chain(queue.current())
-                .find(|track| track.playable),
-            _ => queue.upcoming().next(),
-        };
-        let Some(next) = next else {
+        let Some((next, origin, kind)) = self.upcoming_selection(cx) else {
             self.preloaded = None;
             return;
         };
+        let transition = self.transition_plan(&next, origin.as_ref(), kind, cx);
+        let lead = transition.map_or(PRELOAD_BEFORE_END, |plan| {
+            (plan.fade + plan.end_trim + TRANSITION_ROOM).max(PRELOAD_BEFORE_END)
+        });
+        if duration.saturating_sub(position) > lead {
+            return;
+        }
+        self.preload_internal(&next, true, transition);
+    }
 
-        self.preload_internal(next, segue);
+    /// Asks the engine to fetch the next track ahead, without lining it up.
+    fn preload_upcoming(&mut self, cx: &Context<Self>) {
+        let Some((next, _, _)) = self.upcoming_selection(cx) else {
+            self.preloaded = None;
+            return;
+        };
+        self.preload_internal(&next, false, None);
+    }
+
+    /// What plays after the current track when it ends by itself, with where it
+    /// was queued from and why. Repeat-one and a sleep timer at the end of the
+    /// track leave nothing after it; repeat-all wraps to the order's first
+    /// playable song, which `advance` rewinds to.
+    fn upcoming_selection(&self, cx: &App) -> Option<(Track, Option<Origin>, QueueKind)> {
+        let queue = self.queue.read(cx);
+        let entry = match self.repeat {
+            _ if self.sleep == Some(Sleep::EndOfTrack) => None,
+            Repeat::One => None,
+            Repeat::All if queue.ahead() == 0 => queue.first_entry(),
+            _ => queue.next_entry(),
+        }?;
+        Some((entry.0.clone(), entry.1.cloned(), entry.2))
+    }
+
+    /// How the join into `next` is mixed, judged when the track is lined up: the
+    /// pair's own mix transition when the adjacency is the playlist's own, else
+    /// the always-on crossfade, else gapless. A pair with a mix transition set
+    /// never crossfades, even where the transition itself cannot apply, as under
+    /// shuffle. A manual skip never reaches here, since it loads the track
+    /// plainly and the engine drops the plan with the load.
+    fn transition_plan(
+        &mut self,
+        next: &Track,
+        next_origin: Option<&Origin>,
+        next_kind: QueueKind,
+        cx: &mut Context<Self>,
+    ) -> Option<Transition> {
+        let current = self.track.as_ref()?.id.clone()?;
+        let next_id = next.id.clone()?;
+        // a join only mixes inside one engine: never across the local and
+        // streaming engines, and never into or out of a live station
+        if current.is_station()
+            || next_id.is_station()
+            || current.plays_locally() != next_id.plays_locally()
+            || !next.playable
+            || self.steering(cx).is_some()
+        {
+            return None;
+        }
+        let (current_origin, current_kind, queue_current) = {
+            let queue = self.queue.read(cx);
+            (
+                queue.origin().cloned(),
+                queue.current_kind(),
+                queue.current().and_then(|track| track.id.clone()),
+            )
+        };
+        // a track played by hand over the queue is not the queue's adjacency,
+        // whatever collection the queue itself came from
+        let playlist_pair = queue_current.as_ref() == Some(&current)
+            && matches!(
+                (&current_origin, next_origin),
+                (Some(from), Some(to))
+                    if from.whence == Whence::Playlist && from == to
+            );
+        if playlist_pair {
+            self.ensure_mix_loaded(cx);
+            let origin = current_origin.as_ref().expect("a playlist pair");
+            let key = self.mix_key(origin, cx);
+            match (&self.mix_loaded, &key) {
+                (Some(loaded), Some(key)) if loaded.key == *key => {
+                    if let Some(pair) = loaded
+                        .pairs
+                        .get(&(current.to_string(), next_id.to_string()))
+                    {
+                        // the pair's own setting stands, and the crossfade stays
+                        // out of it whether or not the transition can apply here
+                        let applies = !self.queue.read(cx).shuffle()
+                            && self.repeat != Repeat::One
+                            && self.station.is_none()
+                            && current_kind == Some(QueueKind::Context)
+                            && next_kind == QueueKind::Context;
+                        return applies.then(|| pair.plan());
+                    }
+                }
+                // the playlist's pairs are not in yet, so whether this pair has
+                // one is unknown; join gaplessly until they land rather than
+                // crossfading a pair that turns out to have its own setting
+                _ if key.is_some() => return None,
+                _ => {}
+            }
+        }
+        match self.crossfade && self.repeat != Repeat::One {
+            true => Some(Transition::crossfade(Duration::from_secs_f32(
+                self.crossfade_seconds,
+            ))),
+            false => None,
+        }
+    }
+
+    /// The scope, provider and playlist a playlist origin's pairs are kept
+    /// under, or `None` while no provider is signed in to own them.
+    fn mix_key(&self, origin: &Origin, cx: &App) -> Option<(String, String, String)> {
+        let (scope, provider) = mix_scope(self.session.read(cx), origin.shelf())?;
+        Some((scope, provider.to_owned(), origin.id.to_string()))
+    }
+
+    /// Loads the playing playlist's mix transitions into memory, once per
+    /// playlist and account. Called as the queue changes, so the pairs are in
+    /// long before a join is judged; a load that fails leaves the playlist with
+    /// no pairs rather than blocking every join on it.
+    fn ensure_mix_loaded(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.queue.read(cx).origin().cloned() else {
+            return;
+        };
+        if origin.whence != Whence::Playlist {
+            return;
+        }
+        let Some(key) = self.mix_key(&origin, cx) else {
+            return;
+        };
+        if self
+            .mix_loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.key == key)
+            || self.mix_loading.as_ref() == Some(&key)
+        {
+            return;
+        }
+        self.mix_loading = Some(key.clone());
+        let store = self.mix.clone();
+        let (scope, provider, playlist_id) = key.clone();
+        self.mix_task = Some(Io::global(cx).load(
+            async move { store.load(&scope, &provider, &playlist_id) },
+            move |this, loaded, cx| {
+                if this.mix_loading.as_ref() != Some(&key) {
+                    return;
+                }
+                this.mix_loading = None;
+                let pairs = match loaded {
+                    Ok(pairs) => pairs,
+                    Err(error) => {
+                        log::warn!("playback: cannot load mix transitions: {error:#}");
+                        MixPairs::new()
+                    }
+                };
+                this.mix_loaded = Some(MixLoaded { key, pairs });
+                this.refresh_preload_plan(cx);
+            },
+            cx,
+        ));
+    }
+
+    /// Judges the lined-up join again, as a setting or the queue changed under
+    /// it. A next track that is no longer next is taken back; the new one lines
+    /// up as the current track nears its end.
+    fn refresh_preload_plan(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = &self.preloaded else {
+            return;
+        };
+        if !held.segue {
+            return;
+        }
+        let held_id = held.id.clone();
+        // the queue moving onto the lined-up track is the join happening, not a
+        // change under it; taking it back now would drop the incoming side of a
+        // transition still mixing
+        if self.queue.read(cx).current().and_then(|track| track.id.as_ref()) == Some(&held_id)
+            || self.track.as_ref().and_then(|track| track.id.as_ref()) == Some(&held_id)
+        {
+            return;
+        }
+        match self.upcoming_selection(cx) {
+            Some((next, origin, kind)) if next.id.as_ref() == Some(&held_id) => {
+                let transition = self.transition_plan(&next, origin.as_ref(), kind, cx);
+                self.preload_internal(&next, true, transition);
+            }
+            _ => self.unline(),
+        }
+    }
+
+    /// The per-pair mix transitions, for the editor to read and write.
+    pub fn mix_transitions(&self) -> &MixTransitions {
+        &self.mix
+    }
+
+    /// Loads the playing playlist's pairs again, as the editor saved one.
+    pub fn refresh_mix_transitions(&mut self, cx: &mut Context<Self>) {
+        self.mix_loaded = None;
+        self.mix_loading = None;
+        self.ensure_mix_loaded(cx);
+        self.refresh_preload_plan(cx);
     }
 
     pub fn radio(&self) -> bool {
@@ -3845,6 +4056,14 @@ impl Playback {
         self.gapless
     }
 
+    pub fn crossfade(&self) -> bool {
+        self.crossfade
+    }
+
+    pub fn crossfade_seconds(&self) -> f32 {
+        self.crossfade_seconds
+    }
+
     pub fn transcode(&self) -> Transcode {
         self.transcode
     }
@@ -4005,6 +4224,33 @@ impl Playback {
         self.settings
             .update(cx, |settings, cx| settings.set_gapless(on, cx));
         self.retune(false, cx);
+    }
+
+    /// Turns the always-on crossfade on or off. A pair with its own mix
+    /// transition is left to that either way.
+    pub fn set_crossfade(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.crossfade == on {
+            return;
+        }
+        self.crossfade = on;
+        self.settings
+            .update(cx, |settings, cx| settings.set_crossfade(on, cx));
+        self.refresh_preload_plan(cx);
+        cx.notify();
+    }
+
+    /// Sets how long the always-on crossfade takes, in seconds.
+    pub fn set_crossfade_seconds(&mut self, seconds: f32, cx: &mut Context<Self>) {
+        let seconds = seconds.clamp(1.0, crate::MAX_FADE_SECONDS as f32);
+        if self.crossfade_seconds == seconds {
+            return;
+        }
+        self.crossfade_seconds = seconds;
+        self.settings.update(cx, |settings, cx| {
+            settings.set_crossfade_seconds(seconds, cx)
+        });
+        self.refresh_preload_plan(cx);
+        cx.notify();
     }
 
     /// Changes how a converting server is asked to send tracks. The current track reloads in the
@@ -4521,7 +4767,7 @@ impl Playback {
                 }
                 self.follow_up_seek(cx);
             }
-            BackendEvent::Downloaded { .. } => self.preload_upcoming(false, cx),
+            BackendEvent::Downloaded { .. } => self.preload_upcoming(cx),
             BackendEvent::Titled { title, .. } => self.hear(title, cx),
             BackendEvent::Length { duration, .. } => {
                 if let Some(track) = self.track.as_mut()

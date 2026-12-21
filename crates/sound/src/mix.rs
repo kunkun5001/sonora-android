@@ -20,6 +20,25 @@ pub enum Curve {
 }
 
 impl Curve {
+    /// The number storage keeps this curve by: 0 equal-power, 1 linear, 2 steep.
+    pub fn index(self) -> i64 {
+        match self {
+            Self::EqualPower => 0,
+            Self::Linear => 1,
+            Self::Steep => 2,
+        }
+    }
+
+    /// The curve storage kept by `index`, equal-power for anything unknown, so a
+    /// row a newer Sonora wrote still plays as a fade rather than not at all.
+    pub fn from_index(index: i64) -> Self {
+        match index {
+            1 => Self::Linear,
+            2 => Self::Steep,
+            _ => Self::EqualPower,
+        }
+    }
+
     /// The gains for the outgoing and incoming tracks at `t`, 0 at the start of the
     /// transition and 1 at its end. Both ends are exact: `(1, 0)` and `(0, 1)`.
     pub fn gains(self, t: f32) -> (f32, f32) {
@@ -54,7 +73,10 @@ pub struct Fade {
 }
 
 /// Mixes `incoming` into `current` in place over the frames both hold, applying the
-/// envelope frame by frame so no chunk boundary steps. Frames past the fade's
+/// envelope frame by frame so no chunk boundary steps. The outgoing side's own
+/// gain adjustment eases in over the fade, since the track was playing at full
+/// level until the fade started and a step to the adjusted level would click.
+/// Frames past the fade's
 /// end take the incoming side at full gain, which is where a transition that
 /// outlasts its outgoing track lands. A side with fewer channels is spread over
 /// the other's: mono is duplicated, and anything wider than the target is
@@ -80,7 +102,7 @@ pub fn mix_into(
     for frame in 0..frames {
         let t = (start_frame + frame as u64) as f32 / total;
         let (out_gain, in_gain) = curve.gains(t);
-        let out_gain = out_gain * from_gain;
+        let out_gain = out_gain * (1.0 + (from_gain - 1.0) * t.clamp(0.0, 1.0));
         let in_gain = in_gain * to_gain;
         for channel in 0..out_channels {
             let sample = channel_sample(incoming, frame, in_channels, channel, out_channels);
@@ -95,7 +117,7 @@ pub fn mix_into(
         for (index, sample) in current[covered..].iter_mut().enumerate() {
             let frame = frames + index / out_channels;
             let t = (start_frame + frame as u64) as f32 / total;
-            *sample *= curve.gains(t).0 * from_gain;
+            *sample *= curve.gains(t).0 * (1.0 + (from_gain - 1.0) * t.clamp(0.0, 1.0));
         }
     }
 }
@@ -286,6 +308,35 @@ mod tests {
             },
         );
         assert_eq!(current, vec![1.0, 0.75, 0.5, 0.25]);
+    }
+
+    #[test]
+    fn a_curve_round_trips_through_its_stored_index() {
+        for curve in [Curve::EqualPower, Curve::Linear, Curve::Steep] {
+            assert_eq!(Curve::from_index(curve.index()), curve);
+        }
+        assert_eq!(Curve::from_index(99), Curve::EqualPower);
+    }
+
+    #[test]
+    fn the_outgoing_gain_adjustment_eases_in_rather_than_stepping() {
+        let mut current = vec![1.0; 4];
+        mix_into(
+            &mut current,
+            1,
+            &[0.0; 4],
+            1,
+            Fade {
+                start_frame: 0,
+                total_frames: 4,
+                curve: Curve::Linear,
+                from_gain: 0.5,
+                to_gain: 1.0,
+            },
+        );
+        // frame 0 is untouched; the halving only arrives as the envelope leaves
+        assert_eq!(current[0], 1.0);
+        assert!(current[1] > 0.75 * 0.5 && current[1] < 0.75);
     }
 
     #[test]

@@ -1,0 +1,311 @@
+//! Per-pair mix transitions: how one playlist track joins the next, kept in
+//! `state.sqlite` under the account and playlist they belong to. A pair is keyed
+//! by its two track ids alone, so a pair that occurs twice in one playlist
+//! shares one setting. Playback loads a playlist's pairs into memory when the
+//! playlist starts and judges each join against them; the editor writes through
+//! here and asks playback to load them again.
+
+use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context as _, Result};
+use music::{Transition, TransitionCurve};
+use rusqlite::{Connection, params};
+use storage::Database;
+
+use crate::{Session, Shelf};
+
+/// The longest fade a pair or the always-on crossfade may take, in seconds.
+pub const MAX_FADE_SECONDS: f64 = 12.0;
+/// The furthest a pair may move either track's edge, in seconds.
+pub const MAX_EDGE_SECONDS: f64 = 30.0;
+/// The most a pair may raise or lower either side, in decibels.
+pub const MAX_GAIN_DB: f64 = 12.0;
+
+/// One pair's saved join, as the editor set it. Values are held inside their
+/// bounds when read back, whatever a hand-edited database says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixTransition {
+    pub fade_seconds: f64,
+    pub curve: TransitionCurve,
+    pub start_offset: f64,
+    pub end_trim: f64,
+    pub from_gain_db: f64,
+    pub to_gain_db: f64,
+}
+
+impl Default for MixTransition {
+    /// A plain five-second equal-power fade, which is where an editor opens.
+    fn default() -> Self {
+        Self {
+            fade_seconds: 5.0,
+            curve: TransitionCurve::EqualPower,
+            start_offset: 0.0,
+            end_trim: 0.0,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        }
+    }
+}
+
+impl MixTransition {
+    /// The plan the engine mixes this pair by.
+    pub fn plan(&self) -> Transition {
+        Transition {
+            fade: seconds(self.fade_seconds.clamp(0.0, MAX_FADE_SECONDS)),
+            curve: self.curve,
+            start_offset: seconds(self.start_offset.clamp(0.0, MAX_EDGE_SECONDS)),
+            end_trim: seconds(self.end_trim.clamp(0.0, MAX_EDGE_SECONDS)),
+            from_gain_db: self.from_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB) as f32,
+            to_gain_db: self.to_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB) as f32,
+        }
+    }
+}
+
+/// A playlist's pairs, by the text form of the two track ids they join.
+pub type MixPairs = HashMap<(String, String), MixTransition>;
+
+/// The scope and provider a playlist's pairs are kept under. A local playlist
+/// belongs to the music folder whoever is signed in; a streaming one belongs to
+/// the signed-in account, so another account on the same provider keeps its own
+/// pairs for a playlist id both can see. A guest or an offline run has no
+/// account id and shares the guest scope.
+pub fn scope(session: &Session, shelf: Shelf) -> Option<(String, &'static str)> {
+    match shelf {
+        Shelf::Local => {
+            let provider = session.local_slug();
+            Some((format!("{provider}:local"), provider))
+        }
+        Shelf::Streaming => {
+            let provider = session.streaming_slug()?;
+            let account = session.own_id().unwrap_or("guest");
+            Some((format!("{provider}:{account}"), provider))
+        }
+    }
+}
+
+/// The playlist id pairs are stored under. YouTube hands a playlist out both
+/// bare and with a `VL` browse prefix; the bare form is the one kept, whichever
+/// form the caller arrived with.
+fn stored_playlist(provider: &str, playlist_id: &str) -> String {
+    match provider {
+        "youtube" => playlist_id
+            .strip_prefix("VL")
+            .unwrap_or(playlist_id)
+            .to_owned(),
+        _ => playlist_id.to_owned(),
+    }
+}
+
+/// The `mix_transitions` table in `state.sqlite`.
+#[derive(Clone)]
+pub struct MixTransitions {
+    database: Database,
+}
+
+impl MixTransitions {
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    fn open(&self) -> Result<Connection> {
+        self.database.open().context("cannot open mix transitions")
+    }
+
+    /// Every pair saved for one playlist, for playback to hold while it plays.
+    pub fn load(&self, scope: &str, provider: &str, playlist_id: &str) -> Result<MixPairs> {
+        let playlist_id = stored_playlist(provider, playlist_id);
+        let connection = self.open()?;
+        let mut statement = connection.prepare(
+            "SELECT from_track, to_track, fade_seconds, curve, start_offset, end_trim, \
+                    from_gain_db, to_gain_db \
+             FROM mix_transitions \
+             WHERE scope = ?1 AND provider = ?2 AND playlist_id = ?3",
+        )?;
+        let rows = statement.query_map(params![scope, provider, playlist_id], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                MixTransition {
+                    fade_seconds: row.get(2)?,
+                    curve: TransitionCurve::from_index(row.get(3)?),
+                    start_offset: row.get(4)?,
+                    end_trim: row.get(5)?,
+                    from_gain_db: row.get(6)?,
+                    to_gain_db: row.get(7)?,
+                },
+            ))
+        })?;
+        let mut pairs = MixPairs::new();
+        for row in rows {
+            let (pair, transition) = row?;
+            pairs.insert(pair, transition);
+        }
+        Ok(pairs)
+    }
+
+    /// Saves one pair's join, replacing whatever the pair had.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save(
+        &self,
+        scope: &str,
+        provider: &str,
+        playlist_id: &str,
+        from_track: &str,
+        to_track: &str,
+        transition: &MixTransition,
+    ) -> Result<()> {
+        let playlist_id = stored_playlist(provider, playlist_id);
+        let updated_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64);
+        self.open()?.execute(
+            "INSERT INTO mix_transitions \
+                (scope, provider, playlist_id, from_track, to_track, fade_seconds, curve, \
+                 start_offset, end_trim, from_gain_db, to_gain_db, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT (scope, provider, playlist_id, from_track, to_track) DO UPDATE SET \
+                fade_seconds = excluded.fade_seconds, curve = excluded.curve, \
+                start_offset = excluded.start_offset, end_trim = excluded.end_trim, \
+                from_gain_db = excluded.from_gain_db, to_gain_db = excluded.to_gain_db, \
+                updated_at = excluded.updated_at",
+            params![
+                scope,
+                provider,
+                playlist_id,
+                from_track,
+                to_track,
+                transition.fade_seconds,
+                transition.curve.index(),
+                transition.start_offset,
+                transition.end_trim,
+                transition.from_gain_db,
+                transition.to_gain_db,
+                updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets one pair's join, so the pair joins as the settings say again.
+    pub fn delete(
+        &self,
+        scope: &str,
+        provider: &str,
+        playlist_id: &str,
+        from_track: &str,
+        to_track: &str,
+    ) -> Result<()> {
+        let playlist_id = stored_playlist(provider, playlist_id);
+        self.open()?.execute(
+            "DELETE FROM mix_transitions \
+             WHERE scope = ?1 AND provider = ?2 AND playlist_id = ?3 \
+               AND from_track = ?4 AND to_track = ?5",
+            params![scope, provider, playlist_id, from_track, to_track],
+        )?;
+        Ok(())
+    }
+}
+
+/// A span of `seconds`, which the caller has already held inside its bounds.
+fn seconds(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, MixTransitions) {
+        let root = tempfile::tempdir().unwrap();
+        let store = MixTransitions::new(Database::at(root.path().join("state.sqlite")));
+        (root, store)
+    }
+
+    #[test]
+    fn a_saved_pair_loads_back_and_deletes() {
+        let (_root, store) = store();
+        let transition = MixTransition {
+            fade_seconds: 8.0,
+            curve: TransitionCurve::Steep,
+            start_offset: 2.5,
+            end_trim: 4.0,
+            from_gain_db: -3.0,
+            to_gain_db: 1.5,
+        };
+        store
+            .save("spotify:me", "spotify", "pl1", "a", "b", &transition)
+            .unwrap();
+        // another account's pair for the same playlist is a different setting
+        store
+            .save(
+                "spotify:other",
+                "spotify",
+                "pl1",
+                "a",
+                "b",
+                &MixTransition::default(),
+            )
+            .unwrap();
+        let pairs = store.load("spotify:me", "spotify", "pl1").unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[&("a".to_owned(), "b".to_owned())], transition);
+
+        store
+            .delete("spotify:me", "spotify", "pl1", "a", "b")
+            .unwrap();
+        assert!(
+            store
+                .load("spotify:me", "spotify", "pl1")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.load("spotify:other", "spotify", "pl1").unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_youtube_playlist_is_kept_under_its_bare_id() {
+        let (_root, store) = store();
+        store
+            .save(
+                "youtube:me",
+                "youtube",
+                "VLPL123",
+                "a",
+                "b",
+                &MixTransition::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            store.load("youtube:me", "youtube", "PL123").unwrap().len(),
+            1
+        );
+        assert_eq!(
+            store
+                .load("youtube:me", "youtube", "VLPL123")
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_plan_holds_its_values_inside_their_bounds() {
+        let plan = MixTransition {
+            fade_seconds: 60.0,
+            curve: TransitionCurve::Linear,
+            start_offset: -1.0,
+            end_trim: 90.0,
+            from_gain_db: -40.0,
+            to_gain_db: 40.0,
+        }
+        .plan();
+        assert_eq!(plan.fade, Duration::from_secs(12));
+        assert_eq!(plan.start_offset, Duration::ZERO);
+        assert_eq!(plan.end_trim, Duration::from_secs(30));
+        assert_eq!(plan.from_gain_db, -12.0);
+        assert_eq!(plan.to_gain_db, 12.0);
+    }
+}
