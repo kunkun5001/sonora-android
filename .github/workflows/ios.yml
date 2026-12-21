@@ -10,7 +10,7 @@ permissions:
 
 env:
   GPUI_REPO: https://github.com/sonorahq/gpui.git
-  GPUI_REF: 469cee3ae1d5b6156f77a36ec01c3a60b94b6997
+  GPUI_REF: db57a0a9606b454484316940813be1b80ab10b35
   RUST_TOOLCHAIN: 1.100.0
   # Override gpui/rust-toolchain.toml (pins an older toolchain without the
   # iOS target installed).
