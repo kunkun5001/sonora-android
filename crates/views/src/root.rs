@@ -23,8 +23,8 @@ use ui::{
 };
 
 use crate::chrome::{
-    Busy, JamCode, JamInvite, JamJoin, PlayerBar, SessionCode, SessionJoin, ThemeInvite, TitleBar,
-    TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper,
+    Busy, Chrome, JamCode, JamInvite, JamJoin, PlayerBar, SessionCode, SessionJoin, ThemeInvite,
+    TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper, portrait,
 };
 use crate::screens::customize::{self, CustomizeView};
 use crate::screens::radio::RadioView;
@@ -385,6 +385,11 @@ impl Root {
         let ambient = cx.new(Ambient::new);
 
         let title_bar = cx.new(|cx| TitleBar::new(search.clone(), cx));
+        // The whole title bar folds away with the portrait chrome as the
+        // page scrolls down, back button and all, so the content takes
+        // the full height; the workspace springs the motion.
+        let chrome = Chrome::entity(cx);
+        cx.observe(&chrome, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&title_bar, |this, _, event, cx| match event {
             TitleBarEvent::ToggleSidebarRight => this
                 .shells
@@ -1897,6 +1902,12 @@ impl Render for Root {
         // Whether the page colour goes down under everything. The ambient field, the ground
         // fading in under an opening player and a see-through workspace each bring their own.
         let paged = !ambient && !opening && !grounded;
+        // How far the title bar has folded away with the portrait chrome.
+        // Only the workspace folds it; the fullscreen player keeps its bar.
+        let chrome_away = match portrait(window) && matches!(self.view, RootView::Workspace) {
+            true => Chrome::chrome_away(cx),
+            false => 0.,
+        };
         let root = div()
             .relative()
             .flex()
@@ -2017,6 +2028,8 @@ impl Render for Root {
                 div()
                     .w_full()
                     .flex_none()
+                    .overflow_hidden()
+                    .h(ui::snapped(theme.metrics.title_bar, window) * (1. - chrome_away))
                     // A see-through workspace's bar paints its own ground, so it fades in with
                     // the rest of the workspace rather than standing whole under the player
                     // leaving.
@@ -2024,12 +2037,19 @@ impl Render for Root {
                         this.opacity(stacked(hidden, parted.background.a))
                     })
                     .child(
-                        self.title_bar.clone().cached(
-                            StyleRefinement::default()
-                                .w_full()
-                                .h(ui::snapped(theme.metrics.title_bar, window))
-                                .flex_none(),
-                        ),
+                        div()
+                            .relative()
+                            .top(-ui::snapped(theme.metrics.title_bar, window) * chrome_away)
+                            .opacity(1. - chrome_away)
+                            .when(chrome_away >= 1., |this| this.invisible())
+                            .child(
+                                self.title_bar.clone().cached(
+                                    StyleRefinement::default()
+                                        .w_full()
+                                        .h(ui::snapped(theme.metrics.title_bar, window))
+                                        .flex_none(),
+                                ),
+                            ),
                     ),
             )
             .when(!show_sign_in, |this| this.child(shell));
