@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -18,6 +19,18 @@ LINUX_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512]
 WINDOWS_SIZES = [16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 256]
 TRAY_SIZES = [18, 36]
 TRAY_STROKE = 3.2
+
+# The iOS bundle carries loose icon files, named for the point size and scale
+# Info.plist lists, plus the 1024 marketing size sideloaders show. iOS masks
+# the corners itself, so these are the master edge to edge, opaque, with no
+# badge: the same white ground and black bars as the Android adaptive icon.
+IOS_ICONS = [
+    ("AppIcon60x60@2x.png", 120),
+    ("AppIcon60x60@3x.png", 180),
+    ("AppIcon76x76@2x.png", 152),
+    ("AppIcon83.5x83.5@2x.png", 167),
+    ("AppIcon1024.png", 1024),
+]
 
 ICNS_TYPES = [
     ("icp4", 16, 1),
@@ -351,7 +364,78 @@ def write_icns(entries, path):
     path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
+def rgb(color):
+    """Reads a master color as an opaque RGB triple."""
+    hex_color = NAMED_COLORS.get(color, color).lstrip("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", hex_color):
+        sys.exit(f"icons: unsupported color {color!r}")
+    return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def write_png(path, pixels, rows):
+    """Writes an opaque RGB PNG from rows of RGB triples, stdlib only."""
+    raw = b"".join(b"\x00" + bytes(channel for pixel in row for channel in pixel)
+                   for row in rows)
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", pixels, pixels, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
+def ios_icon(master, pixels):
+    """Draws the master edge to edge: each bar is a vertical capsule, so a row
+    meets it in one interval, antialiased at the interval's ends and by
+    sampling the row at four heights for the round caps."""
+    scale = pixels / master.span
+    radius = master.stroke * scale / 2
+    bars = [(x * scale, y0 * scale, y1 * scale) for x, y0, y1 in master.bars]
+    background, foreground = rgb(master.background), rgb(master.foreground)
+    rows = []
+    for row in range(pixels):
+        coverage = [0.0] * pixels
+        for sample in range(4):
+            y = row + (sample + 0.5) / 4
+            for x, y0, y1 in bars:
+                beyond = max(y0 - y, y - y1, 0.0)
+                if beyond >= radius:
+                    continue
+                half = math.sqrt(radius * radius - beyond * beyond)
+                left, right = x - half, x + half
+                for pixel in range(max(int(left), 0), min(int(right) + 1, pixels)):
+                    overlap = min(right, pixel + 1) - max(left, pixel)
+                    if overlap > 0:
+                        coverage[pixel] += overlap / 4
+        rows.append([
+            tuple(round(back + (fore - back) * min(cover, 1.0))
+                  for back, fore in zip(background, foreground))
+            for cover in coverage
+        ])
+    return rows
+
+
+def write_ios_icons(outdir):
+    """Writes the iOS icon files into `outdir`, the app bundle being packaged.
+    Runs anywhere python3 does, since the iOS workflow has no rsvg-convert."""
+    master = Master(MASTER)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for name, pixels in IOS_ICONS:
+        write_png(outdir / name, pixels, ios_icon(master, pixels))
+    print(f"icons: {len(IOS_ICONS)} ios png in {outdir}")
+
+
 def main():
+    if sys.argv[1:2] == ["--ios"]:
+        if len(sys.argv) != 3:
+            sys.exit("usage: generate-icons.py --ios <bundle-dir>")
+        write_ios_icons(Path(sys.argv[2]))
+        return
     if not shutil.which("rsvg-convert"):
         sys.exit("icons: rsvg-convert missing, run under `nix shell nixpkgs#librsvg`")
 

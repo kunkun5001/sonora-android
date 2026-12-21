@@ -8,8 +8,8 @@ use ui::{ActiveTheme as _, Label, Text, scroll_main_to_top};
 
 /// The portrait phone tab bar: Home, Search, Library and Services along the foot,
 /// under the mini player, over the fade the workspace lays along the page's foot.
-/// Landscape never draws it. While the library (or the history) shows, a row of
-/// small library chips stands over the tabs, since the sidebar that carries those
+/// Landscape never draws it. The library's own pages switch along the top of
+/// the page instead (see `LibraryChips`), since the sidebar that carries those
 /// rows in landscape is gone in portrait. The tabs are an icon over a small
 /// label, the way a phone tab bar reads, kept as thin as that allows.
 pub(crate) struct BottomTabs;
@@ -84,46 +84,6 @@ impl Render for BottomTabs {
                 current.in_settings(),
             ),
         ];
-        // The sidebar's library rows, as a row of chips over the tabs. No
-        // liked-songs entry: the sidebar has none either, on any service.
-        let entries: [(&str, &str, &str, Destination, bool); 5] = [
-            (
-                "portrait-library-songs",
-                LibraryTab::Songs.icon(),
-                "nav-songs",
-                Destination::Library(LibraryTab::Songs),
-                current == Destination::Library(LibraryTab::Songs),
-            ),
-            (
-                "portrait-library-albums",
-                LibraryTab::Albums.icon(),
-                "nav-albums",
-                Destination::Library(LibraryTab::Albums),
-                current == Destination::Library(LibraryTab::Albums),
-            ),
-            (
-                "portrait-library-artists",
-                LibraryTab::Artists.icon(),
-                "nav-artists",
-                Destination::Library(LibraryTab::Artists),
-                current == Destination::Library(LibraryTab::Artists),
-            ),
-            (
-                "portrait-library-playlists",
-                LibraryTab::Playlists.icon(),
-                "nav-playlists",
-                Destination::Library(LibraryTab::Playlists),
-                current == Destination::Library(LibraryTab::Playlists),
-            ),
-            (
-                "portrait-library-history",
-                "icons/clock.svg",
-                "nav-history",
-                Destination::History,
-                current == Destination::History,
-            ),
-        ];
-        let in_library = matches!(current, Destination::Library(_) | Destination::History);
         div()
             .id("portrait-bottom-tabs")
             .flex()
@@ -132,23 +92,6 @@ impl Render for BottomTabs {
             .gap_1()
             // Nothing under the tab bar answers a tap meant for a tab.
             .occlude()
-            .when(in_library, |this| {
-                this.child(
-                    // Small chips in one row, scrolling sideways where a phone-width
-                    // panel cannot hold them all, so no label ever truncates.
-                    div()
-                        .id("portrait-library-entries")
-                        .flex()
-                        .gap_1p5()
-                        .overflow_x_scroll()
-                        .occlude()
-                        .children(entries.into_iter().map(
-                            |(id, icon, key, destination, active)| {
-                                entry(id, icon, key, destination, active, cx)
-                            },
-                        )),
-                )
-            })
             .child(
                 div()
                     .id("portrait-tab-list")
@@ -240,57 +183,4 @@ impl Render for BottomTabs {
                     ),
             )
     }
-}
-
-/// One library chip over the tabs: its glyph beside its name, in a small pill.
-fn entry(
-    id: &'static str,
-    icon: &'static str,
-    key: &'static str,
-    destination: Destination,
-    active: bool,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = *cx.theme();
-    let label = i18n::lookup(key, None);
-    let ink = match active {
-        true => theme.background,
-        false => theme.foreground,
-    };
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .aria_selected(active)
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap_1()
-        .px_3()
-        .py_1()
-        .rounded_full()
-        .cursor_pointer()
-        .bg(match active {
-            true => theme.foreground,
-            false => theme.secondary,
-        })
-        .text_color(ink)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx: &mut App| match active {
-            // The chip on show scrolls its page back to the top, as its tab does.
-            true => {
-                scroll_main_to_top(window, cx);
-            }
-            false => navigate(destination.clone(), cx),
-        })
-        .child(
-            svg()
-                .path(icons::path(icon))
-                .flex_none()
-                .size(px(14.))
-                // An svg takes no colour from its parent; without this it paints
-                // in nothing.
-                .text_color(ink),
-        )
-        .child(Label::new(label).text_size(theme.text(Text::Small)))
 }

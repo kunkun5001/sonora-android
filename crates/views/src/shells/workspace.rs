@@ -17,8 +17,8 @@ use ui::{
 };
 
 use crate::chrome::{
-    AppNotice, BottomTabs, Chrome, Footing, Held, PlayerBar, SidebarLeft, SidebarRight, SwipeCue,
-    TitleBarOptions, foot_fade, portrait, sheet_cuts, sheet_edge,
+    AppNotice, BottomTabs, Chrome, Footing, Held, LibraryChips, PlayerBar, SidebarLeft,
+    SidebarRight, SwipeCue, TitleBarOptions, foot_fade, portrait, sheet_cuts, sheet_edge,
 };
 use crate::shells::Shell;
 
@@ -33,10 +33,8 @@ const SHIFT_REST: f32 = 0.002;
 /// island's bar.
 const ISLAND_FADE: f32 = 2.;
 /// What stands under the portrait mini player: the gap under it, the icon
-/// and label tab row and the padding at the window's foot. The library chips add their own
-/// row and gap over the tabs while they show.
+/// and label tab row and the padding at the window's foot.
 const PORTRAIT_UNDER_MINI: f32 = 59.;
-const PORTRAIT_CHIPS: f32 = 27.;
 /// How far above the portrait stack its fade into the page colour starts, and how
 /// many straight pieces the eased fade is drawn in, since a gradient only runs
 /// straight between two stops.
@@ -50,6 +48,7 @@ pub(crate) struct Workspace {
     sidebar_right: Entity<SidebarRight>,
     notice: Entity<AppNotice>,
     bottom_tabs: Entity<BottomTabs>,
+    library_chips: Entity<LibraryChips>,
     swipe_cue: Entity<SwipeCue>,
     content: AnyView,
     /// A screen's own header, floated over the top of the page and outside its transition.
@@ -125,6 +124,7 @@ impl Workspace {
             sidebar_right,
             notice: cx.new(AppNotice::new),
             bottom_tabs: cx.new(BottomTabs::new),
+            library_chips: cx.new(LibraryChips::new),
             swipe_cue: cx.new(SwipeCue::new),
             content,
             header: None,
@@ -345,22 +345,30 @@ impl Render for Workspace {
         // A floating island has no bar to stop the page at, so it runs under it too.
         // Portrait never underlaps in the landscape sense: the mini player and the
         // bottom tabs stand over the page's foot as one overlay on a fade, and the
-        // page pads its foot by their whole height (more while the library chips
-        // stand over the tabs) so its last item can still scroll clear of them.
-        let underlap = !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
-        let library_strip = matches!(
-            trail(cx).read(cx).current(),
-            Destination::Library(_) | Destination::History
-        );
+        // page pads its foot by their whole height so its last item can still
+        // scroll clear of them.
+        let underlap =
+            !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
+        // The library switcher stands along the top of the page in portrait, in
+        // the page's flow above its content; landscape keeps the sidebar rows.
+        let in_library = portrait
+            && matches!(
+                trail(cx).read(cx).current(),
+                Destination::Library(_) | Destination::History
+            );
+        // On iOS the page runs to the screen's bottom edge, under the home
+        // indicator, and the stack pads itself by the bottom inset instead:
+        // the material behind it then reaches the edge with the page behind
+        // it, so what scrolls under the tabs blurs through to the very foot
+        // rather than stopping at the safe area over a flat band. Elsewhere
+        // the shell already stops at the safe area, so there is no inset to
+        // carry here.
+        let foot_inset = match cfg!(target_os = "ios") {
+            true => window.insets().effective().bottom,
+            false => Pixels::ZERO,
+        };
         let bottom = match (portrait, underlap) {
-            (true, _) => {
-                bar_height
-                    + px(PORTRAIT_UNDER_MINI
-                        + match library_strip {
-                            true => PORTRAIT_CHIPS,
-                            false => 0.,
-                        })
-            }
+            (true, _) => bar_height + px(PORTRAIT_UNDER_MINI) + foot_inset,
             (false, true) => bar_height,
             (false, false) => Pixels::ZERO,
         };
@@ -617,6 +625,7 @@ impl Render for Workspace {
                             .rounded_br(sheet_right)
                             .when(overlay, |this| this.overflow_hidden())
                             .when(covered, |this| this.hidden())
+                            .when(in_library, |this| this.child(self.library_chips.clone()))
                             // A two-finger swipe across the page steps through its history,
                             // as in a browser.
                             .on_scroll({
@@ -773,7 +782,10 @@ impl Render for Workspace {
                                 .flex_col()
                                 .gap_1()
                                 .px_2()
-                                .pb_2()
+                                // The usual foot padding, plus the bottom
+                                // inset on iOS, where the stack stands at
+                                // the screen's edge (see `foot_inset`).
+                                .pb(window.rem_size() * 0.5 + foot_inset)
                                 .child(player_bar)
                                 .child(self.bottom_tabs.clone()),
                         ),

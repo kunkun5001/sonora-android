@@ -347,30 +347,18 @@ impl Render for IosShell {
         div()
             .size_full()
             // The inset padding stands outside the root, so paint it the page
-            // colour: left clear it read as a black band under the tab bar,
-            // where the foot material ends at the safe area.
+            // colour: left clear it read as a black band. There is no bottom
+            // padding: the page runs to the screen's bottom edge, under the
+            // home indicator, and the mini-plus-tabs stack carries the bottom
+            // inset itself, so its material reaches the edge with the page
+            // behind it and blurs what scrolls under the tabs all the way
+            // down. A band painted here instead had no page behind it and
+            // could only read as flat colour past the safe area.
             .bg(theme.background)
             .pt(insets.top)
-            .pb(insets.bottom)
             .pl(insets.left)
             .pr(insets.right)
             .child(self.root.clone())
-            // The band below the safe area carries the foot material itself
-            // to the screen's edge, the same backdrop blur and near-opaque
-            // tint the tab bar stands on, rather than flat page colour, so
-            // the material reads as one piece past the home indicator.
-            .when(insets.bottom > px(0.), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .h(insets.bottom)
-                        .backdrop_blur(px(18.))
-                        .bg(theme.background.opacity(0.98)),
-                )
-            })
             .children(log_panel)
             .child(
                 // Below the header row, clear of the account button it used

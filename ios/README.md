@@ -20,7 +20,10 @@ UI like `android.yml`) checks this repository out as the `sonora-src`
 sibling of a sonorahq/gpui clone, injects both crates into the gpui
 workspace, builds `sonora_ios` for `aarch64-apple-ios` on a macOS runner,
 and packages the executable plus `Info.plist` as `Payload/Sonora.app` inside
-`sonora-unsigned.ipa`. No Xcode project is involved; the Rust binary is the
+`sonora-unsigned.ipa`. The bundle's icon files are generated into it at
+package time by `scripts/generate-icons.py --ios Payload/Sonora.app` (the
+Sonora mark edge to edge, no badge), which `Info.plist` lists under
+`CFBundleIcons`. No Xcode project is involved; the Rust binary is the
 app executable, the same shape as upstream GPUI's iOS example.
 
 Note: GitHub's hosted macOS arm64 runners are capacity-constrained and a

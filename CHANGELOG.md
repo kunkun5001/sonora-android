@@ -44,10 +44,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The always-on-top mini player stays on desktop; Android and iOS do not offer it.
 - One tap on a track list row plays it on Android and iOS.
 - The library tab reopens the page last opened for each service.
+- Portrait library pages switch by chips along the top, not over the tabs.
 
 ### Fixed
 
 - On iPhone the log panel closes again, and no black band stands under the tabs.
+- On iPhone Sonora carries its own icon, and the tab material reaches the
+  screen's bottom edge.
 - The background image survives a restart, and removing it deletes its copy.
 - Android downloads and cached tracks survive a restart and play offline.
 - A filter's range slider answers a finger drag inside the portrait sheet,
