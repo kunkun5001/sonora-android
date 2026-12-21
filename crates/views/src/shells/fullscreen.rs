@@ -2516,6 +2516,13 @@ impl Render for FullscreenView {
             (true, true) => self.bar_height(window, cx),
             (true, false) => self.bar_height(window, cx) + pill + px(PILL_LIFT * 2.),
         };
+        // On iOS the root runs to the screen's bottom edge, so the controls
+        // keep clear of the home indicator by the safe area the workspace
+        // stack pads itself with. Elsewhere the shell stops there already.
+        let foot = match cfg!(target_os = "ios") {
+            true => foot + window.insets().safe_area.bottom,
+            false => foot,
+        };
         // The portrait head floats over the top of the artwork tab too, so the
         // cover is fitted below it the way a panel stands below it; on a short
         // panel the cover gives up the room instead of sliding under the

@@ -6,7 +6,7 @@ use gpui::{
     AnyView, App, Context, Corners, Div, Entity, FocusHandle, Pixels, Render, SpringConfig,
     StyleRefinement, px,
 };
-use gpui::{Window, deferred, div, linear_color_stop, linear_gradient};
+use gpui::{ScrollEvent, Window, deferred, div, linear_color_stop, linear_gradient};
 use input::WORKSPACE_CONTEXT;
 use router::{Destination, trail};
 use state::{AppSettings, Playback, Queue, SideTab, Sonora};
@@ -40,6 +40,16 @@ const PORTRAIT_UNDER_MINI: f32 = 59.;
 /// straight between two stops.
 const PORTRAIT_FADE_RISE: f32 = 72.;
 const PORTRAIT_FADE_PIECES: usize = 6;
+/// How tall the library chips row stands, its padding included, so the
+/// workspace can fold it away by that much as the page scrolls down.
+const PORTRAIT_CHIPS: f32 = 48.;
+/// How far the portrait stack sinks when the bottom tabs fold away, leaving
+/// the mini player resting near the window's foot where the tabs stood.
+const PORTRAIT_TABS_AWAY: f32 = PORTRAIT_UNDER_MINI - 4.;
+/// How far down the page has to scroll before the portrait chrome folds
+/// away, and how little back up brings it out again, in pixels of scroll.
+const CHROME_HIDE_AFTER: f32 = 28.;
+const CHROME_SHOW_AFTER: f32 = 6.;
 
 pub(crate) struct Workspace {
     sidebar: Entity<SidebarLeft>,
@@ -70,6 +80,15 @@ pub(crate) struct Workspace {
     /// Where the island stood when the pointer left it, and how far it has glided on from there
     /// to where it belongs, 0 to 1.
     island_glide: Option<((Pixels, Pixels), Sprung)>,
+    /// Whether the portrait chrome is folded away on a downward scroll: the
+    /// bottom tabs, the library chips and the title bar's refresh and
+    /// account buttons. Scrolling back up, or moving to another page,
+    /// brings it out again.
+    chrome_hidden: bool,
+    /// Where the fold stands this frame, 0 shown to 1 hidden.
+    chrome_away: Sprung,
+    /// Scroll gathered towards the next fold or unfold, down negative.
+    chrome_scroll: f32,
 }
 
 /// How far a sidebar beside the page has slid out. It springs when the listener opens or closes
@@ -116,6 +135,16 @@ impl Workspace {
         cx.observe(&sidebar_right, |_, _, cx| cx.notify()).detach();
         let settings = Sonora::global(cx).settings.clone();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // A new page starts with its chrome out, however far the last one
+        // had scrolled it away.
+        cx.observe(&trail(cx), |this, _, cx| {
+            this.chrome_scroll = 0.;
+            if this.chrome_hidden {
+                this.chrome_hidden = false;
+                cx.notify();
+            }
+        })
+        .detach();
 
         Self {
             sidebar,
@@ -136,6 +165,9 @@ impl Workspace {
             island_shift: None,
             island_at: None,
             island_glide: None,
+            chrome_hidden: false,
+            chrome_away: Sprung::at(0.),
+            chrome_scroll: 0.,
         }
     }
 
@@ -239,6 +271,32 @@ impl Workspace {
 
     pub fn finish_transition(&mut self, cx: &mut Context<Self>) {
         if self.transition.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Follows the page's scroll for the portrait chrome: a downward scroll
+    /// folds the bottom tabs, the library chips and the title bar's refresh
+    /// and account buttons away, and the first scroll back up brings them
+    /// out again. Landscape keeps its chrome where it stands.
+    fn scrolled(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        if !portrait(window) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        // A sideways rail scrolling under the page is not the page scrolling.
+        if delta.x.abs() > delta.y.abs() {
+            return;
+        }
+        self.chrome_scroll += delta.y / px(1.);
+        let hidden = match self.chrome_hidden {
+            false if self.chrome_scroll < -CHROME_HIDE_AFTER => Some(true),
+            true if self.chrome_scroll > CHROME_SHOW_AFTER => Some(false),
+            _ => None,
+        };
+        if let Some(hidden) = hidden {
+            self.chrome_hidden = hidden;
+            self.chrome_scroll = 0.;
             cx.notify();
         }
     }
@@ -347,8 +405,7 @@ impl Render for Workspace {
         // bottom tabs stand over the page's foot as one overlay on a fade, and the
         // page pads its foot by their whole height so its last item can still
         // scroll clear of them.
-        let underlap =
-            !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
+        let underlap = !portrait && (self.settings.read(cx).player_bar_translucent() || floating);
         // The library switcher stands along the top of the page in portrait, in
         // the page's flow above its content; landscape keeps the sidebar rows.
         let in_library = portrait
@@ -364,9 +421,29 @@ impl Render for Workspace {
         // the shell already stops at the safe area, so there is no inset to
         // carry here.
         let foot_inset = match cfg!(target_os = "ios") {
-            true => window.insets().effective().bottom,
+            true => window.insets().safe_area.bottom,
             false => Pixels::ZERO,
         };
+        // The portrait chrome folds away as the page scrolls down and springs
+        // back on the first scroll up; the title bar reads the same motion.
+        let away = match portrait {
+            true => self.chrome_away.follow(
+                match self.chrome_hidden {
+                    true => 1.,
+                    false => 0.,
+                },
+                slide(),
+                SHIFT_REST,
+                window,
+                cx,
+            ),
+            false => {
+                self.chrome_away.jump(0.);
+                0.
+            }
+        }
+        .clamp(0., 1.);
+        Chrome::set_chrome_away(away, cx);
         let bottom = match (portrait, underlap) {
             (true, _) => bar_height + px(PORTRAIT_UNDER_MINI) + foot_inset,
             (false, true) => bar_height,
@@ -625,13 +702,31 @@ impl Render for Workspace {
                             .rounded_br(sheet_right)
                             .when(overlay, |this| this.overflow_hidden())
                             .when(covered, |this| this.hidden())
-                            .when(in_library, |this| this.child(self.library_chips.clone()))
+                            .when(in_library, |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .overflow_hidden()
+                                        .h(px(PORTRAIT_CHIPS * (1. - away)))
+                                        .opacity(1. - away)
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .top(px(-PORTRAIT_CHIPS * away))
+                                                .child(self.library_chips.clone()),
+                                        ),
+                                )
+                            })
                             // A two-finger swipe across the page steps through its history,
                             // as in a browser.
                             .on_scroll({
                                 let cue = self.swipe_cue.clone();
+                                let workspace = cx.weak_entity();
                                 move |event, window, cx| {
                                     cue.update(cx, |cue, cx| cue.follow(event, window, cx));
+                                    let _ = workspace.update(cx, |workspace, cx| {
+                                        workspace.scrolled(event, window, cx)
+                                    });
                                 }
                             })
                             .child(
@@ -716,7 +811,7 @@ impl Render for Workspace {
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom_0()
+                        .bottom(px(-PORTRAIT_TABS_AWAY * away))
                         .flex()
                         .flex_col()
                         .child(
@@ -725,7 +820,7 @@ impl Render for Workspace {
                                 .left_0()
                                 .right_0()
                                 .bottom_0()
-                                .h(bottom + px(PORTRAIT_FADE_RISE))
+                                .h(bottom + px(PORTRAIT_FADE_RISE - PORTRAIT_TABS_AWAY * away))
                                 // On iOS the foot chrome stands on a material, the
                                 // way a SwiftUI tab bar does: what scrolls under
                                 // it blurs and is tinted most of the way to the
@@ -787,7 +882,12 @@ impl Render for Workspace {
                                 // the screen's edge (see `foot_inset`).
                                 .pb(window.rem_size() * 0.5 + foot_inset)
                                 .child(player_bar)
-                                .child(self.bottom_tabs.clone()),
+                                .child(
+                                    div()
+                                        .opacity(1. - away)
+                                        .when(away >= 1., |this| this.invisible())
+                                        .child(self.bottom_tabs.clone()),
+                                ),
                         ),
                 ),
                 false => this.child(player_bar),

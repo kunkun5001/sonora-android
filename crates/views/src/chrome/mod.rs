@@ -23,8 +23,8 @@ mod toolbar;
 pub(crate) mod tools;
 pub(crate) mod wallpaper;
 
-pub(crate) use bottom_tabs::BottomTabs;
 pub(crate) use aside::{Aside, PerchMoved, VerseLook, verse, verse_gap, verse_sizes};
+pub(crate) use bottom_tabs::BottomTabs;
 pub(crate) use comments::Comments;
 pub(crate) use jam::{JamCode, JamInvite, JamJoin};
 pub(crate) use library_chips::LibraryChips;
@@ -309,6 +309,10 @@ pub(crate) struct Chrome {
     island_clear: bool,
     /// How round each corner of the page's sheet is once every sidebar has landed.
     sheet_corners: Corners<Pixels>,
+    /// How far the portrait chrome has folded away on a downward scroll, 0
+    /// shown to 1 hidden: the bottom tabs, the library chips and the title
+    /// bar's refresh and account buttons share the one motion.
+    chrome_away: f32,
 }
 
 struct Installed(Entity<Chrome>);
@@ -465,6 +469,22 @@ impl Chrome {
                 chrome.player_bottom = bottom;
                 cx.notify();
                 cx.refresh_windows();
+            }
+        });
+    }
+
+    /// How far the portrait chrome has folded away, 0 shown to 1 hidden.
+    pub(crate) fn chrome_away(cx: &App) -> f32 {
+        Self::get(cx).chrome_away
+    }
+
+    /// Publishes how far the portrait chrome has folded away this frame, so
+    /// the title bar moves with the workspace that springs it.
+    pub(crate) fn set_chrome_away(away: f32, cx: &mut App) {
+        Self::entity(cx).update(cx, |chrome, cx| {
+            if (chrome.chrome_away - away).abs() > 0.001 {
+                chrome.chrome_away = away;
+                cx.notify();
             }
         });
     }

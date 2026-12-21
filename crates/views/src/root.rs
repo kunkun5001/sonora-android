@@ -1707,6 +1707,16 @@ impl Render for Root {
         };
         let viewport = window.viewport_size();
         let insets = window.insets().effective();
+        // On iOS the page runs to the screen's bottom edge and the foot
+        // chrome pads itself by the safe area there, so the root gives up
+        // only the keyboard's share of the bottom inset; taking the whole
+        // effective inset as well would count the home indicator twice
+        // and leave a black band under the material. Elsewhere the shell
+        // stops at the safe area and the root takes what is left.
+        let bottom_inset = match cfg!(target_os = "ios") {
+            true => window.insets().ime.bottom,
+            false => insets.bottom,
+        };
         let reach = f32::from(viewport.width.max(viewport.height));
         // Below `Room::Wide` the player keeps its controls where the player bar has them, so it
         // only fades in, since a zoom would slide them off the bar's under the fade. A see-through
@@ -1943,7 +1953,7 @@ impl Render for Root {
                 window,
             ))
             .h(ui::snapped(
-                viewport.height - insets.top - insets.bottom,
+                viewport.height - insets.top - bottom_inset,
                 window,
             ))
             .when_some(radius, |this, radius| {
