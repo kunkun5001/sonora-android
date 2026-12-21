@@ -44,6 +44,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The always-on-top mini player stays on desktop; Android and iOS do not offer it.
 - One tap on a track list row plays it on Android and iOS.
 - The library tab reopens the page last opened for each service.
+- Portrait library pages switch by chips along the top, not over the tabs.
 
 ### Fixed
 
