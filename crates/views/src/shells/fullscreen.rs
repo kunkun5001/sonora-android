@@ -1625,7 +1625,10 @@ impl FullscreenView {
             // title stands under the cover, so the bar holds the centred
             // transport over the seek bar, and a last row with the sessions
             // picker at its left end and the volume and leave button at its
-            // right. The pill floats over it where it always has.
+            // right. That row's ends step in from the bar's own padding, so
+            // its buttons clear the rounded corners of a phone screen, which
+            // the bar's padding alone leaves them clipped by. The pill
+            // floats over it where it always has.
             let BarParts {
                 transport,
                 seek,
@@ -1656,7 +1659,7 @@ impl FullscreenView {
                         .children(tools.map(|tools| {
                             div()
                                 .absolute()
-                                .left_0()
+                                .left_3()
                                 .top_0()
                                 .bottom_0()
                                 .flex()
@@ -1666,7 +1669,7 @@ impl FullscreenView {
                         .child(
                             div()
                                 .absolute()
-                                .right_0()
+                                .right_3()
                                 .top_0()
                                 .bottom_0()
                                 .flex()
