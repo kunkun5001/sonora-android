@@ -166,7 +166,14 @@ pub(crate) fn preview_card(
         .items_center()
         .gap_5()
         .w(side)
-        .child(Artwork::new(cover).size(side))
+        // The fullscreen cover rounds at twice the theme radius; the preview
+        // stands in its place, so it takes the same corners rather than the
+        // artwork default, which is held to a few pixels for small covers.
+        .child(
+            Artwork::new(cover)
+                .size(side)
+                .corner_radius(theme.radius * 2.),
+        )
         .child(
             div()
                 .flex()
