@@ -58,6 +58,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Closing the mix transition editor always stops its looping preview and
+  hands playback back, instead of leaving it sounding with no way to stop it.
 - A waveform read out of a track shows where the song rises and falls,
   instead of standing at full height all along.
 - Tapping behind an open sheet no longer reaches the mini player under it.

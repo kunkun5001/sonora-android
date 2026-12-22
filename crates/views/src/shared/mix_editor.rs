@@ -323,12 +323,7 @@ impl MixEditor {
         let key = self.current_key(cx);
         if key != self.key {
             self.key = key;
-            self.editing = None;
-            self.auto_preview = false;
-            self.restart = None;
-            self.forget_drag();
-            self.playback
-                .update(cx, |playback, cx| playback.stop_mix_preview(cx));
+            self.end_editing(cx);
             self.reload(cx);
         }
         if let Some(editing) = &self.editing {
@@ -342,12 +337,7 @@ impl MixEditor {
                     .and_then(|track| track.id.as_ref())
                     .is_some_and(|id| id.to_string() == editing.to_id);
             if !stands {
-                self.editing = None;
-                self.auto_preview = false;
-                self.restart = None;
-                self.forget_drag();
-                self.playback
-                    .update(cx, |playback, cx| playback.stop_mix_preview(cx));
+                self.end_editing(cx);
             }
         }
     }
@@ -391,12 +381,7 @@ impl MixEditor {
             log::warn!("mix: cannot save the playlist toggle: {error:#}");
         }
         if !self.enabled {
-            self.editing = None;
-            self.auto_preview = false;
-            self.restart = None;
-            self.forget_drag();
-            self.playback
-                .update(cx, |playback, cx| playback.stop_mix_preview(cx));
+            self.end_editing(cx);
         }
         cx.notify();
     }
@@ -528,13 +513,23 @@ impl MixEditor {
         cx.notify();
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ends the open pair's editing and its preview, whichever way the
+    /// screen goes away: the close button, system back or escape through
+    /// the modal's dismiss, a reset, the Mix toggle going off, the page
+    /// moving to another playlist or account, or the pair no longer
+    /// standing in the list. The looping preview never outlives the
+    /// screen, and playback returns to what it was doing before it.
+    fn end_editing(&mut self, cx: &mut Context<Self>) {
         self.editing = None;
         self.auto_preview = false;
         self.restart = None;
         self.forget_drag();
         self.playback
             .update(cx, |playback, cx| playback.stop_mix_preview(cx));
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_editing(cx);
         self.focus.release(window, cx);
         cx.notify();
     }
@@ -1423,6 +1418,14 @@ impl Render for MixEditor {
         let (from, value, saved) = (editing.from, editing.value, editing.saved);
         let tracks = self.detail.read(cx).tracks();
         let (Some(first), Some(second)) = (tracks.get(from), tracks.get(from + 1)) else {
+            // The pair went from under the screen without sync seeing it,
+            // so there is nothing to draw and no way left to close it by
+            // hand. End the editing, and the preview with it, rather than
+            // leaving the loop sounding behind a screen that is not there.
+            let editor = self.me.clone();
+            cx.defer(move |cx| {
+                editor.update(cx, |this, cx| this.end_editing(cx)).ok();
+            });
             return div().into_any_element();
         };
         let (first, second) = (first.clone(), second.clone());

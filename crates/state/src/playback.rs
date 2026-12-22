@@ -3222,6 +3222,19 @@ impl Playback {
             return;
         };
         self.mix_display = None;
+        // Silence the preview's own engine before handing playback back,
+        // whatever the restore below does. Restoring a paused track on the
+        // other engine (or one that cannot be held paused) never touches
+        // this engine, so without this the preview would play on with the
+        // editor closed and no control answering for it: its position and
+        // end reports no longer match the restored track, so nothing would
+        // ever stop or loop it. A pending preview load goes with it, so it
+        // cannot land after the restore either.
+        self.load = None;
+        self.intent = Intent::Pause;
+        if let Some(engine) = self.engine_for(&preview.from) {
+            engine.stop();
+        }
         let saved = preview.saved;
         self.repeat = saved.repeat;
         self.radio = saved.radio;

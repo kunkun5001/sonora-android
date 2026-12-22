@@ -171,6 +171,25 @@ struct EscapeGuard {
     _keys: Subscription,
 }
 
+impl Drop for EscapeGuard {
+    /// A dialog closed by its own buttons never runs its dismiss, so the
+    /// mark system back would close has to go when the dialog itself
+    /// does. Left behind, it would keep answering `dialog_open` for a
+    /// dialog that is not there, swallowing a back press and holding
+    /// taps off whatever stands behind where it was.
+    fn drop(&mut self) {
+        LATEST_DISMISS.with(|latest| {
+            let mut latest = latest.borrow_mut();
+            if latest
+                .as_ref()
+                .is_some_and(|(mark, _)| *mark == self.mark.get())
+            {
+                *latest = None;
+            }
+        });
+    }
+}
+
 impl EscapeGuard {
     fn new(window: WindowId, cx: &mut Context<Self>) -> Self {
         let mark = Rc::new(Cell::new(0));
