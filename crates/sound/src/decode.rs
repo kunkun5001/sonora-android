@@ -139,3 +139,77 @@ fn fill(source: &mut impl Source, wanted: usize, gain: f32, mut samples: Vec<f32
     }
     samples
 }
+
+/// The longest track [`peaks`] reads through. Decoding a whole track only to
+/// draw it is work nobody asked to wait on, so a longer one answers empty and
+/// the caller draws without a waveform.
+const PEAKS_LONGEST: Duration = Duration::from_secs(20 * 60);
+
+/// How loud a track is along its length, as `buckets` evenly spaced peak
+/// levels from 0 to 1, read by decoding it through. Empty when the track runs
+/// past [`PEAKS_LONGEST`] or decodes to nothing. Runs as long as decoding the
+/// track takes, so it belongs on a blocking thread.
+pub fn peaks(decoder: rodio::Decoder<'static, Media>, buckets: usize) -> Vec<f32> {
+    let mut decoded = Decoded::new(decoder);
+    let channels = usize::from(decoded.channels()).max(1);
+    // A quarter second a window: fine enough to fold into the buckets a
+    // screen draws, coarse enough that holding every window is nothing.
+    let window = (decoded.sample_rate() as usize / 4).max(1);
+    let windows = (PEAKS_LONGEST.as_secs() as usize) * 4;
+    let mut levels = Vec::new();
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        buffer = decoded.take(window * channels, 1., buffer);
+        if buffer.is_empty() {
+            break;
+        }
+        let peak = buffer
+            .chunks(channels)
+            .map(|frame| {
+                frame
+                    .iter()
+                    .fold(0f32, |held, sample| held.max(sample.abs()))
+            })
+            .fold(0f32, f32::max);
+        levels.push(peak.clamp(0., 1.));
+        if levels.len() > windows {
+            return Vec::new();
+        }
+        if buffer.len() < window * channels {
+            break;
+        }
+    }
+    fold(&levels, buckets)
+}
+
+/// `levels` folded into `buckets` by the loudest level under each, or empty
+/// when there is nothing to fold.
+fn fold(levels: &[f32], buckets: usize) -> Vec<f32> {
+    if levels.is_empty() || buckets == 0 {
+        return Vec::new();
+    }
+    (0..buckets)
+        .map(|bucket| {
+            let from = bucket * levels.len() / buckets;
+            let to = ((bucket + 1) * levels.len() / buckets).max(from + 1);
+            levels[from..to.min(levels.len())]
+                .iter()
+                .fold(0f32, |held, level| held.max(*level))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold;
+
+    #[test]
+    fn a_bucket_takes_the_loudest_level_under_it() {
+        assert_eq!(fold(&[0.1, 0.9, 0.2, 0.3, 0.5, 0.4], 3), [0.9, 0.3, 0.5]);
+        // more buckets than levels repeat a level rather than draw nothing
+        assert_eq!(fold(&[0.2], 3), [0.2, 0.2, 0.2]);
+        assert!(fold(&[], 3).is_empty());
+        assert!(fold(&[0.2], 0).is_empty());
+    }
+}

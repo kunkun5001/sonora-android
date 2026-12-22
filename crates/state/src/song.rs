@@ -495,11 +495,16 @@ impl SongDetail {
             return;
         };
         let features = self.session.read(cx).features_of(Shelf::of_track(&id));
-        let (Some(waveforms), Some(listed)) = (features.get::<dyn Waveforms>(), id.provider())
-        else {
+        // A local file is asked for by its id's text form, which names its
+        // path; a station has no waveform to ask for.
+        let listed = match &id {
+            TrackId::Provider(listed) => Some(listed.clone()),
+            TrackId::Local(_) => Some(id.to_string()),
+            TrackId::Station(_) => None,
+        };
+        let (Some(waveforms), Some(listed)) = (features.get::<dyn Waveforms>(), listed) else {
             return;
         };
-        let listed = listed.to_owned();
         let comments = features.get::<dyn Comments>();
         self.waveform_task = Some(self.io.load(
             async move {

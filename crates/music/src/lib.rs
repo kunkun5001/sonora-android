@@ -32,6 +32,7 @@ pub use track_id::TrackId;
 pub mod trouble;
 pub mod universal;
 pub mod vault;
+pub mod waveform;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -17,6 +17,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use engine::{self, Fetch, Loudness};
+use music::features::Waveforms;
 use music::{Ask, Encoding, PlaybackFactory, TrackId};
 use rodio::Source as _;
 use sound::decode::{self, Decoded, Media};
@@ -43,6 +44,25 @@ type Decoder = rodio::Decoder<'static, Media>;
 /// Starts the engine that plays files and radio stations, which needs no sign-in.
 pub fn factory() -> Arc<dyn PlaybackFactory> {
     engine::factory(|_| Local)
+}
+
+/// How loud a file is along its length, read out of the file itself. The id
+/// is the track id's text form, which names the path.
+pub struct LocalWaveforms;
+
+#[async_trait]
+impl Waveforms for LocalWaveforms {
+    async fn waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>> {
+        let Some(path) = wire::path_from_track_id(track_id).map(Path::to_owned) else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let levels = decode::peaks(decode(&path)?, 600);
+            Ok((!levels.is_empty()).then_some(levels))
+        })
+        .await
+        .context("cannot read the local waveform")?
+    }
 }
 
 struct Local;

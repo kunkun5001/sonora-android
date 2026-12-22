@@ -20,6 +20,7 @@ use anyhow::{Context as _, Result, anyhow};
 use async_trait::async_trait;
 use music::features::{
     FileDeletion, PlaylistArrival, PlaylistCovers, PlaylistFiles, PlaylistOrder, TagEditing,
+    Waveforms,
 };
 use music::{
     Arrival, Catalog, Features, InputSource, MusicProvider, PlaybackFactory, PromptSink,
@@ -121,6 +122,7 @@ impl LocalProvider {
                 .with::<dyn TagEditing>(client.clone())
                 .with::<dyn FileDeletion>(client.clone())
                 .with::<dyn PlaylistFiles>(client.clone())
+                .with::<dyn Waveforms>(Arc::new(playback::LocalWaveforms))
                 .fact(PlaylistArrival(Arrival::OldestFirst)),
             api: client,
             playback,

@@ -24,6 +24,7 @@ mod listening;
 mod logging;
 mod lyrics;
 mod mix_transitions;
+mod mix_waveforms;
 mod mosaic;
 mod network;
 mod on_air;
@@ -97,6 +98,7 @@ pub use mix_transitions::{
     MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixPreset,
     MixTransition, MixTransitions, scope as mix_scope,
 };
+pub use mix_waveforms::MixWaveforms;
 pub use music::connect::{Elsewhere, Repeat};
 pub use network::{Network, Reconnected};
 pub use outline::{Filed, Folder, Outline};

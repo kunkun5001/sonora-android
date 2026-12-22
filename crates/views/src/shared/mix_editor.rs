@@ -3,21 +3,29 @@
 //! chip opens. A pair's join is saved the moment it is shaped. The screen
 //! previews the join on a loop from the moment it opens, the way
 //! Spotify's editor does, restarting shortly after a control settles;
-//! `Playback` puts back whatever it was playing when the preview ends.
+//! `Playback` puts back whatever it was playing when the preview ends. The
+//! pair's waveforms stand in the timeline where one could be read, over a
+//! minimap of each whole track, and dragging a lane moves that side's edge
+//! the way Spotify's editor moves it, with arrows for a 10ms step while a
+//! lane was just touched. Where no waveform could be read the lanes show
+//! the envelope alone.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, MouseUpEvent, PathBuilder, Render, SharedString, Task,
-    WeakEntity, Window, canvas, div, fill, point, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Task,
+    TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, fill, point, px, relative,
 };
 use i18n::t;
 use music::{Track, TransitionCurve};
 use state::{
-    Detail, MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixTransition,
-    Origin, Playback, Shelf, Sonora, mix_scope,
+    Detail, Io, MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs,
+    MixTransition, MixWaveforms, Origin, Playback, Shelf, Sonora, mix_scope,
 };
 use ui::{
     ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState, Switch,
@@ -30,6 +38,58 @@ const PREVIEW_RESTART: Duration = Duration::from_millis(600);
 /// How tall the preview timeline stands, its two lanes and the room
 /// between them.
 const TIMELINE_HEIGHT: gpui::Pixels = px(144.);
+/// How tall a whole track's minimap stands over or under the timeline.
+const MINIMAP_HEIGHT: gpui::Pixels = px(36.);
+/// How long the 10ms arrows stand after a lane was last touched.
+const ARROWS_FOR: Duration = Duration::from_millis(2500);
+/// One arrow press, in seconds.
+const NUDGE: f64 = 0.01;
+/// The preview's lead either side of the fade, in seconds.
+const LEAD: f64 = 3.;
+
+/// One lane's waveform as drawn: its levels, the track's length, and where
+/// in the track the preview span starts.
+type LaneWave = Option<(Rc<Vec<f32>>, f64, f64)>;
+
+/// Which part of the join a timeline drag or arrow shapes: the outgoing
+/// lane's end, the incoming lane's start, or the fade between them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragKind {
+    EndTrim,
+    StartOffset,
+    Fade,
+}
+
+impl DragKind {
+    /// The value this kind shapes, as the pair now stands.
+    fn get(self, value: &MixTransition) -> f64 {
+        match self {
+            DragKind::EndTrim => value.end_trim,
+            DragKind::StartOffset => value.start_offset,
+            DragKind::Fade => value.fade_seconds,
+        }
+    }
+
+    /// Sets the value this kind shapes, held inside its bounds at the
+    /// 10ms step the arrows move by.
+    fn set(self, value: &mut MixTransition, seconds: f64) {
+        let stepped = (seconds * 100.).round() / 100.;
+        match self {
+            DragKind::EndTrim => value.end_trim = stepped.clamp(0., MAX_EDGE_SECONDS),
+            DragKind::StartOffset => value.start_offset = stepped.clamp(0., MAX_EDGE_SECONDS),
+            DragKind::Fade => value.fade_seconds = stepped.clamp(0., MAX_FADE_SECONDS),
+        }
+    }
+}
+
+/// A timeline drag under way: what it shapes, where the finger started, the
+/// value then, and how many seconds a pixel of travel is worth.
+struct Dragging {
+    kind: DragKind,
+    start_x: f32,
+    start_value: f64,
+    seconds_per_px: f64,
+}
 
 /// One slider of the sheet, over the field of the pair it shapes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,11 +149,16 @@ impl Field {
         }
     }
 
-    /// Sets the field from a slider fraction, in half steps of its unit.
+    /// Sets the field from a slider fraction, in tenths of a second or
+    /// half decibels.
     fn set(self, value: &mut MixTransition, fraction: f32) {
         let (low, high) = self.range();
         let raw = low + f64::from(fraction.clamp(0., 1.)) * (high - low);
-        let stepped = (raw * 2.).round() / 2.;
+        let steps = match self {
+            Field::FromGain | Field::ToGain => 2.,
+            _ => 10.,
+        };
+        let stepped = (raw * steps).round() / steps;
         match self {
             Field::Fade => value.fade_seconds = stepped,
             Field::StartOffset => value.start_offset = stepped,
@@ -123,11 +188,16 @@ impl Field {
     }
 }
 
-/// Whole seconds read plainly, halves keep their fraction.
+/// Whole seconds read plainly, a fraction keeps the digits it needs, down
+/// to the 10ms step the timeline arrows move by.
 fn seconds_label(seconds: f64) -> SharedString {
     match seconds.fract() == 0. {
         true => t!("mix-seconds", seconds = seconds as i64),
-        false => t!("mix-seconds-fraction", seconds = format!("{seconds:.1}")),
+        false => {
+            let text = format!("{seconds:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            t!("mix-seconds-fraction", seconds = text.to_owned())
+        }
     }
 }
 
@@ -156,6 +226,20 @@ pub(crate) struct MixEditor {
     auto_preview: bool,
     /// The wait for a control to rest before the preview restarts.
     restart: Option<Task<()>>,
+    /// The pair's waveforms, read when the screen opens.
+    waveforms: Entity<MixWaveforms>,
+    /// A timeline drag under way, if the finger is shaping the join.
+    dragging: Option<Dragging>,
+    /// The part of the join last touched on the timeline, whose 10ms
+    /// arrows stand for a little while.
+    touched: Option<DragKind>,
+    /// The wait before the arrows go away again.
+    arrows: Option<Task<()>>,
+    /// Where the timeline was last drawn, for telling a drag's lane.
+    timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether this timeline claimed the touch drag now in progress, as a
+    /// scrubber claims its own.
+    touch_claimed: Rc<Cell<bool>>,
     sliders: [ScrubberState; 5],
     focus: ModalFocus,
     me: WeakEntity<Self>,
@@ -182,6 +266,15 @@ impl MixEditor {
             }
         })
         .detach();
+        let session = Sonora::global(cx).session.clone();
+        let io = Io::global(cx);
+        let waveforms = cx.new(move |_| MixWaveforms::new(session, io));
+        cx.observe(&waveforms, |this, _, cx| {
+            if this.editing.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             detail,
             playback,
@@ -191,6 +284,12 @@ impl MixEditor {
             editing: None,
             auto_preview: false,
             restart: None,
+            waveforms,
+            dragging: None,
+            touched: None,
+            arrows: None,
+            timeline_bounds: Rc::new(Cell::new(Bounds::default())),
+            touch_claimed: Rc::new(Cell::new(false)),
             sliders: Field::ALL.map(|field| ScrubberState::new(field.id())),
             focus: ModalFocus::new(cx),
             me: cx.entity().downgrade(),
@@ -213,6 +312,7 @@ impl MixEditor {
             self.editing = None;
             self.auto_preview = false;
             self.restart = None;
+            self.forget_drag();
             self.playback
                 .update(cx, |playback, cx| playback.stop_mix_preview(cx));
             self.reload(cx);
@@ -231,6 +331,7 @@ impl MixEditor {
                 self.editing = None;
                 self.auto_preview = false;
                 self.restart = None;
+                self.forget_drag();
                 self.playback
                     .update(cx, |playback, cx| playback.stop_mix_preview(cx));
             }
@@ -279,6 +380,7 @@ impl MixEditor {
             self.editing = None;
             self.auto_preview = false;
             self.restart = None;
+            self.forget_drag();
             self.playback
                 .update(cx, |playback, cx| playback.stop_mix_preview(cx));
         }
@@ -388,7 +490,16 @@ impl MixEditor {
             return;
         };
         let saved = self.pairs.get(&(from_id.clone(), to_id.clone())).copied();
+        let pair = [first.clone(), second.clone()];
         self.focus.take_own(window, cx);
+        self.forget_drag();
+        // The pair's waveforms are read alongside the preview starting, so
+        // the lanes fill in as each one lands.
+        let provider = self.key.as_ref().map(|(_, provider, _)| provider.clone());
+        let vault = self.playback.read(cx).vault().clone();
+        self.waveforms.update(cx, |waveforms, cx| {
+            waveforms.load(&pair, provider.as_deref(), vault, cx)
+        });
         self.editing = Some(Editing {
             from,
             from_id,
@@ -407,6 +518,7 @@ impl MixEditor {
         self.editing = None;
         self.auto_preview = false;
         self.restart = None;
+        self.forget_drag();
         self.playback
             .update(cx, |playback, cx| playback.stop_mix_preview(cx));
         self.focus.release(window, cx);
@@ -516,6 +628,135 @@ impl MixEditor {
         }));
     }
 
+    /// Drops any timeline drag and its arrows, as the screen closes or the
+    /// pair under it changes.
+    fn forget_drag(&mut self) {
+        self.dragging = None;
+        self.touched = None;
+        self.arrows = None;
+        self.touch_claimed.set(false);
+    }
+
+    /// The preview span's shape as shares of its width: where the fade
+    /// starts, where it ends, and how many seconds the span holds.
+    fn span(value: &MixTransition) -> (f32, f32, f64) {
+        let total = LEAD + value.fade_seconds + LEAD;
+        (
+            (LEAD / total) as f32,
+            ((LEAD + value.fade_seconds) / total) as f32,
+            total,
+        )
+    }
+
+    /// Which part of the join a press at `position` shapes: the fade's end
+    /// where the finger lands near it or between the lanes, the outgoing
+    /// lane's end above, the incoming lane's start below.
+    fn drag_kind_at(&self, position: Point<Pixels>, value: &MixTransition) -> Option<DragKind> {
+        let bounds = self.timeline_bounds.get();
+        if bounds.size.width <= px(0.) || !bounds.contains(&position) {
+            return None;
+        }
+        let (_, fade_to, _) = Self::span(value);
+        let fade_end = bounds.origin.x + bounds.size.width * fade_to;
+        let down = (position.y - bounds.origin.y) / bounds.size.height;
+        if value.fade_seconds > 0. && (position.x - fade_end).abs() <= px(28.) {
+            return Some(DragKind::Fade);
+        }
+        if (0.43..=0.57).contains(&down) {
+            return Some(DragKind::Fade);
+        }
+        Some(match down < 0.5 {
+            true => DragKind::EndTrim,
+            false => DragKind::StartOffset,
+        })
+    }
+
+    /// Starts shaping the join from a press on the timeline. The waveform
+    /// follows the finger, so dragging a lane left holds more of that
+    /// track and right holds less; dragging the fade's end stretches it.
+    fn begin_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let value = editing.value;
+        let Some(kind) = self.drag_kind_at(position, &value) else {
+            return false;
+        };
+        let bounds = self.timeline_bounds.get();
+        let (_, _, total) = Self::span(&value);
+        self.dragging = Some(Dragging {
+            kind,
+            start_x: f32::from(position.x),
+            start_value: kind.get(&value),
+            seconds_per_px: total / f64::from(bounds.size.width).max(1.),
+        });
+        self.touched = Some(kind);
+        self.arrows = None;
+        cx.notify();
+        true
+    }
+
+    /// Shapes the join as the finger travels, without saving yet.
+    fn move_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(dragging), Some(editing)) = (&self.dragging, &mut self.editing) else {
+            return;
+        };
+        let travelled =
+            f64::from(f32::from(position.x) - dragging.start_x) * dragging.seconds_per_px;
+        let seconds = match dragging.kind {
+            DragKind::Fade => dragging.start_value + travelled,
+            DragKind::EndTrim | DragKind::StartOffset => dragging.start_value - travelled,
+        };
+        dragging.kind.set(&mut editing.value, seconds);
+        cx.notify();
+    }
+
+    /// Lets a timeline drag go: the pair saves as it stands, the preview
+    /// restarts with it, and the arrows stand a little longer.
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.dragging.take().is_none() {
+            return;
+        }
+        self.save(cx);
+        self.schedule_preview_restart(cx);
+        self.show_arrows(cx);
+        cx.notify();
+    }
+
+    /// One arrow press: the touched part steps 10ms the way the arrow
+    /// points, the waveform following it, then saves and is heard.
+    fn nudge(&mut self, kind: DragKind, direction: f64, cx: &mut Context<Self>) {
+        let Some(editing) = &mut self.editing else {
+            return;
+        };
+        let step = match kind {
+            DragKind::Fade => direction * NUDGE,
+            DragKind::EndTrim | DragKind::StartOffset => -direction * NUDGE,
+        };
+        let seconds = kind.get(&editing.value) + step;
+        kind.set(&mut editing.value, seconds);
+        self.touched = Some(kind);
+        self.save(cx);
+        self.schedule_preview_restart(cx);
+        self.show_arrows(cx);
+        cx.notify();
+    }
+
+    /// Keeps the 10ms arrows standing a little while past the last touch.
+    fn show_arrows(&mut self, cx: &mut Context<Self>) {
+        self.arrows = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ARROWS_FOR).await;
+            this.update(cx, |this, cx| {
+                this.arrows = None;
+                if this.dragging.is_none() {
+                    this.touched = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     /// One of the two tracks the open pair joins, cover and name, standing
     /// over or under the timeline the way Spotify's editor stands them.
     fn track_row(&self, track: &Track, cx: &App) -> AnyElement {
@@ -548,16 +789,145 @@ impl MixEditor {
             .into_any_element()
     }
 
+    /// The level a waveform holds at `seconds` into its track, or `None`
+    /// outside the track. A column a few seconds wide takes the loudest
+    /// level under it, so a beat is not skipped between columns.
+    fn level_at(levels: &[f32], duration: f64, from: f64, to: f64) -> Option<f32> {
+        if levels.is_empty() || duration <= 0. || to <= 0. || from >= duration {
+            return None;
+        }
+        let first = ((from.max(0.) / duration) * levels.len() as f64) as usize;
+        let last = (((to.min(duration) / duration) * levels.len() as f64).ceil() as usize)
+            .clamp(first + 1, levels.len());
+        levels[first..last].iter().copied().reduce(f32::max)
+    }
+
+    /// One whole track as a minimap: its waveform where one could be read,
+    /// a plain band where not, with the span the join takes from it shaded
+    /// and the edge the fade meets marked. The outgoing track shades from
+    /// where its fade starts to where it stops; the incoming one from
+    /// where it starts to where its fade ends.
+    fn minimap(
+        &self,
+        track: &Track,
+        outgoing: bool,
+        value: &MixTransition,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let levels = track
+            .id
+            .as_ref()
+            .and_then(|id| self.waveforms.read(cx).get(id));
+        let duration = Some(track.duration.as_secs_f64()).filter(|duration| *duration > 0.);
+        let (span_from, span_to, mark) = match (outgoing, duration) {
+            (true, Some(duration)) => {
+                let stops = (duration - value.end_trim).max(0.);
+                let starts = (stops - value.fade_seconds).max(0.);
+                (starts, stops, starts)
+            }
+            (false, Some(duration)) => {
+                let starts = value.start_offset.min(duration);
+                let ends = (starts + value.fade_seconds).min(duration);
+                (starts, ends, ends)
+            }
+            _ => (0., 0., 0.),
+        };
+        let band = theme.muted_foreground.opacity(0.12);
+        let bars = theme.muted_foreground.opacity(0.55);
+        let shade = theme.progress_bar.opacity(0.25);
+        let mark_color = theme.progress_bar;
+        div()
+            .id(match outgoing {
+                true => "mix-minimap-prev",
+                false => "mix-minimap-next",
+            })
+            .role(Role::Group)
+            .aria_label(match outgoing {
+                true => t!("mix-waveform-prev"),
+                false => t!("mix-waveform-next"),
+            })
+            .relative()
+            .w_full()
+            .h(MINIMAP_HEIGHT)
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, _| {
+                        let width = bounds.size.width;
+                        let height = bounds.size.height;
+                        window.paint_quad(fill(bounds, band));
+                        if let (Some(levels), Some(duration)) = (&levels, duration) {
+                            let loudest = levels.iter().copied().fold(0f32, f32::max).max(0.2);
+                            let columns = (f32::from(width) / 3.).max(1.) as usize;
+                            for column in 0..columns {
+                                let from = duration * column as f64 / columns as f64;
+                                let to = duration * (column + 1) as f64 / columns as f64;
+                                let Some(level) = Self::level_at(levels, duration, from, to) else {
+                                    continue;
+                                };
+                                let tall = height * (level / loudest).clamp(0.04, 1.);
+                                window.paint_quad(fill(
+                                    gpui::Bounds::new(
+                                        point(
+                                            bounds.left() + px(column as f32 * 3.),
+                                            bounds.top() + (height - tall) / 2.,
+                                        ),
+                                        gpui::size(px(2.), tall),
+                                    ),
+                                    bars,
+                                ));
+                            }
+                        }
+                        if let Some(duration) = duration.filter(|duration| *duration > 0.) {
+                            let share = |at: f64| (at / duration).clamp(0., 1.) as f32;
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(bounds.left() + width * share(span_from), bounds.top()),
+                                    gpui::size(
+                                        width * (share(span_to) - share(span_from)).max(0.),
+                                        height,
+                                    ),
+                                ),
+                                shade,
+                            ));
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(bounds.left() + width * share(mark), bounds.top()),
+                                    gpui::size(px(2.), height),
+                                ),
+                                mark_color,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
     /// The preview's span as two lanes, the outgoing track over the
-    /// incoming one, each lane's line following the level its side holds
-    /// through the fade, with the fade shaded and a playhead where the
-    /// looping preview stands. No waveform: neither provider hands one
-    /// over for a pair, so the lanes show the envelope alone.
-    fn timeline(&self, value: &MixTransition, cx: &App) -> AnyElement {
+    /// incoming one: each lane's waveform where one could be read, its
+    /// level line through the fade over that, the fade shaded, and a
+    /// playhead where the looping preview stands. Dragging a lane moves
+    /// that side's edge, dragging the fade's end stretches it, and the
+    /// touched part's 10ms arrows stand at the lane's sides.
+    fn timeline(
+        &self,
+        value: &MixTransition,
+        first: &Track,
+        second: &Track,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = *cx.theme();
         let progress = self.playback.read(cx).mix_preview_progress();
         let plan = value.plan();
-        let lead = Duration::from_secs(3);
+        let lead = Duration::from_secs_f64(LEAD);
         let total = lead + plan.fade + lead;
         let share =
             |at: Duration| (at.as_secs_f32() / total.as_secs_f32().max(f32::EPSILON)).clamp(0., 1.);
@@ -569,6 +939,72 @@ impl MixEditor {
         let shade = theme.progress_bar.opacity(0.18);
         let line = theme.progress_bar;
         let head = theme.foreground;
+        let bars = theme.muted_foreground.opacity(0.55);
+        let bars_fade = theme.progress_bar.opacity(0.75);
+        // Each lane's slice of its track: the outgoing lane ends where the
+        // track stops, the incoming one starts where the track starts,
+        // and the span reaches the preview's lead either side.
+        let span = total.as_secs_f64();
+        let lanes_wave: [LaneWave; 2] = [first, second].map(|track| {
+            let levels = track
+                .id
+                .as_ref()
+                .and_then(|id| self.waveforms.read(cx).get(id))?;
+            let duration = track.duration.as_secs_f64();
+            if duration <= 0. {
+                return None;
+            }
+            Some((levels, duration, 0.))
+        });
+        let mut lanes_wave = lanes_wave;
+        if let Some((_, duration, starts)) = &mut lanes_wave[0] {
+            *starts = *duration - value.end_trim - value.fade_seconds - LEAD;
+        }
+        if let Some((_, _, starts)) = &mut lanes_wave[1] {
+            *starts = value.start_offset - LEAD;
+        }
+        let bounds_cell = self.timeline_bounds.clone();
+        let claimed = self.touch_claimed.clone();
+        let editor = cx.entity().downgrade();
+        let arrows = self.touched.map(|kind| {
+            let down = match kind {
+                DragKind::EndTrim => 0.25,
+                DragKind::Fade => 0.5,
+                DragKind::StartOffset => 0.75,
+            };
+            let arrow = |id: &'static str,
+                         icon: &'static str,
+                         direction: f64,
+                         name: SharedString| {
+                Button::new(id)
+                    .small()
+                    .outline()
+                    .icon(icon)
+                    .name(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.nudge(kind, direction, cx)))
+            };
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(relative(down))
+                .mt(px(-14.))
+                .flex()
+                .justify_between()
+                .px_1()
+                .child(arrow(
+                    "mix-nudge-left",
+                    "icons/chevron-left.svg",
+                    -1.,
+                    t!("mix-nudge-left"),
+                ))
+                .child(arrow(
+                    "mix-nudge-right",
+                    "icons/chevron-right.svg",
+                    1.,
+                    t!("mix-nudge-right"),
+                ))
+        });
         div()
             .id("mix-preview-timeline")
             .role(Role::Group)
@@ -580,10 +1016,74 @@ impl MixEditor {
             .border_1()
             .border_color(theme.border)
             .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.begin_drag(event.position, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.dragging.is_some() {
+                    this.move_drag(event.position, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)),
+            )
             .child(
                 canvas(
-                    |bounds, _, _| bounds,
-                    move |_, bounds, window, _| {
+                    move |bounds, _, _| {
+                        bounds_cell.set(bounds);
+                        bounds
+                    },
+                    move |_, bounds, window, _cx| {
+                        // The touch drag is claimed the way a scrubber
+                        // claims its own, so the page does not scroll away
+                        // under the finger shaping the join.
+                        window.on_mouse_event({
+                            let claimed = claimed.clone();
+                            let editor = editor.clone();
+                            move |event: &TouchDragEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble {
+                                    return;
+                                }
+                                match event.phase {
+                                    TouchPhase::Started => {
+                                        let began = editor
+                                            .update(cx, |this, cx| {
+                                                this.begin_drag(event.start_position, cx)
+                                            })
+                                            .unwrap_or(false);
+                                        claimed.set(began);
+                                        if began {
+                                            window.prevent_default();
+                                        }
+                                    }
+                                    TouchPhase::Moved if claimed.get() => {
+                                        window.prevent_default();
+                                        editor
+                                            .update(cx, |this, cx| {
+                                                this.move_drag(event.position, cx)
+                                            })
+                                            .ok();
+                                    }
+                                    TouchPhase::Ended | TouchPhase::Cancelled if claimed.get() => {
+                                        claimed.set(false);
+                                        window.prevent_default();
+                                        editor.update(cx, |this, cx| this.end_drag(cx)).ok();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
                         let width = bounds.size.width;
                         let height = bounds.size.height;
                         let lane_h = height * 0.36;
@@ -605,6 +1105,38 @@ impl MixEditor {
                             ),
                             shade,
                         ));
+                        // each lane's waveform over the span it previews
+                        for (side, top) in lanes.into_iter().enumerate() {
+                            let Some((levels, duration, starts)) = &lanes_wave[side] else {
+                                continue;
+                            };
+                            let loudest = levels.iter().copied().fold(0f32, f32::max).max(0.2);
+                            let columns = (f32::from(width) / 3.).max(1.) as usize;
+                            for column in 0..columns {
+                                let from = starts + span * column as f64 / columns as f64;
+                                let to = starts + span * (column + 1) as f64 / columns as f64;
+                                let Some(level) = Self::level_at(levels, *duration, from, to)
+                                else {
+                                    continue;
+                                };
+                                let tall = lane_h * (level / loudest).clamp(0.04, 1.);
+                                let at = column as f32 / columns as f32;
+                                let color = match (fade_from..=fade_to).contains(&at) {
+                                    true => bars_fade,
+                                    false => bars,
+                                };
+                                window.paint_quad(fill(
+                                    gpui::Bounds::new(
+                                        point(
+                                            bounds.left() + px(column as f32 * 3.),
+                                            top + (lane_h - tall) / 2.,
+                                        ),
+                                        gpui::size(px(2.), tall),
+                                    ),
+                                    color,
+                                ));
+                            }
+                        }
                         // each side's level through the span: held, traded
                         // over the fade by the curve, then held again
                         for (side, top) in lanes.into_iter().enumerate() {
@@ -635,6 +1167,26 @@ impl MixEditor {
                                 window.paint_path(path, line);
                             }
                         }
+                        // the fade's end, gripped to stretch it
+                        if fade_to > fade_from {
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(bounds.left() + width * fade_to, bounds.top()),
+                                    gpui::size(px(2.), height),
+                                ),
+                                line,
+                            ));
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(
+                                        bounds.left() + width * fade_to - px(3.),
+                                        bounds.top() + height * 0.5 - px(10.),
+                                    ),
+                                    gpui::size(px(8.), px(20.)),
+                                ),
+                                line,
+                            ));
+                        }
                         if let Some(at) = playhead {
                             window.paint_quad(fill(
                                 gpui::Bounds::new(
@@ -649,6 +1201,7 @@ impl MixEditor {
                 .absolute()
                 .size_full(),
             )
+            .children(arrows)
             .into_any_element()
     }
 
@@ -823,14 +1376,43 @@ impl Render for MixEditor {
             .read(cx)
             .playlist()
             .map(|list| list.name.clone());
+        // What the lanes could not draw says so, rather than leaving the
+        // envelope to look like a waveform that is not there.
+        let waveforms = self.waveforms.read(cx);
+        let drawn = [&first, &second]
+            .map(|track| track.id.as_ref().and_then(|id| waveforms.get(id)).is_some());
+        let reading = [&first, &second]
+            .iter()
+            .any(|track| track.id.as_ref().is_some_and(|id| waveforms.loading(id)));
+        let waveform_note = match (drawn, reading) {
+            ([false, false], true) => Some(t!("mix-waveform-loading")),
+            ([false, false], false) => Some(t!("mix-waveform-unavailable")),
+            _ => None,
+        };
         let modal = Modal::new("mix-editor", t!("mix-editor-title"))
             .page()
             .close_button()
             .focus(self.focus.handle())
             .when_some(playlist, |modal, name| modal.detail(name))
             .child(self.track_row(&first, cx))
-            .child(self.timeline(&value, cx))
+            .child(self.minimap(&first, true, &value, cx))
+            .child(self.timeline(&value, &first, &second, cx))
+            .child(self.minimap(&second, false, &value, cx))
             .child(self.track_row(&second, cx))
+            .child(
+                div()
+                    .text_size(theme.text(Text::Small))
+                    .text_color(theme.muted_foreground)
+                    .child(t!("mix-drag-hint")),
+            )
+            .when_some(waveform_note, |modal, note| {
+                modal.child(
+                    div()
+                        .text_size(theme.text(Text::Small))
+                        .text_color(theme.muted_foreground)
+                        .child(note),
+                )
+            })
             .child(preview)
             .child(
                 div()
