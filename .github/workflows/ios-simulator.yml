@@ -1,0 +1,166 @@
+name: iOS Simulator smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GPUI_REPO: https://github.com/sonorahq/gpui.git
+  GPUI_REF: db57a0a9606b454484316940813be1b80ab10b35
+  RUST_TOOLCHAIN: 1.100.0
+  # Override gpui/rust-toolchain.toml (pins an older toolchain without the
+  # iOS target installed).
+  RUSTUP_TOOLCHAIN: 1.100.0
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      # This repo is the Sonora fork; check it out as the sonora-src sibling
+      # the injected crates expect, the same layout as the Android build.
+      - name: Check out this repository as sonora-src
+        uses: actions/checkout@v5
+        with:
+          path: sonora-src
+
+      - name: Clone GPUI fork
+        run: |
+          git clone "$GPUI_REPO" gpui
+          git -C gpui checkout "$GPUI_REF"
+
+      - name: Inject vendored iOS crates into gpui workspace
+        run: |
+          cp -r sonora-src/ios/gpui_platform_ios gpui/crates/gpui_platform_ios
+          cp -r sonora-src/ios/sonora_ios gpui/crates/sonora_ios
+          python3 - <<'PYEOF'
+          import pathlib
+          p = pathlib.Path("gpui/Cargo.toml")
+          s = p.read_text()
+          anchor = '    "crates/gpui",\n'
+          assert anchor in s
+          s = s.replace(
+              anchor,
+              anchor + '    "crates/gpui_platform_ios",\n    "crates/sonora_ios",\n',
+              1,
+          )
+          # The fork's workspace has no objc2-ui-kit entry; the vendored iOS
+          # backend needs one. Features mirror zed-industries/gpui at the
+          # vendored rev.
+          uikit = (
+              'objc2-ui-kit = { version = "=0.3.2", default-features = false, features = '
+              '["std", "block2", "objc2-quartz-core", "objc2-core-foundation", "NSText", '
+              '"UIApplication", "UICommand", "UICornerConfiguration", "UICornerRadius", '
+              '"UIEvent", "UIGeometry", "UIGestureRecognizer", "UIPanGestureRecognizer", '
+              '"UIScreenEdgePanGestureRecognizer", "UIInterface", "UIOpenURLContext", '
+              '"UIPasteboard", "UIResponder", "UIScene", "UISceneConfiguration", '
+              '"UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIScreen", '
+              '"UITextInput", "UITextInputTraits", "UITouch", "UITraitCollection", '
+              '"UIView", "UIViewController", "UIWindow", "UIWindowScene"] }\n'
+          )
+          assert "objc2-ui-kit" not in s
+          marker = 'objc2-uniform-type-identifiers'
+          assert marker in s
+          s = s.replace(marker, uikit + marker, 1)
+          s += '\n[patch."https://github.com/sonorahq/gpui"]\n'
+          s += 'gpui = { path = "crates/gpui" }\n'
+          s += 'gpui_platform = { path = "crates/gpui_platform" }\n'
+          p.write_text(s)
+          print("injected gpui_platform_ios + sonora_ios into gpui workspace")
+          PYEOF
+
+      - name: Install Rust toolchain
+        run: |
+          set -x
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-apple-ios-sim
+          rustup default "$RUST_TOOLCHAIN"
+          rustc --version
+          cargo --version
+          xcodebuild -version
+
+      - name: Build Sonora for iOS Simulator (release)
+        working-directory: gpui
+        run: |
+          set -o pipefail
+          cargo build -p sonora_ios --target aarch64-apple-ios-sim --release 2>&1 | tee "$GITHUB_WORKSPACE/cargo-build.log"
+
+      - name: Package simulator app
+        run: |
+          set -euo pipefail
+          rm -rf Sonora.app sonora-simulator-app.zip
+          mkdir -p Sonora.app
+          cp gpui/target/aarch64-apple-ios-sim/release/sonora_ios Sonora.app/sonora_ios
+          chmod +x Sonora.app/sonora_ios
+          cp sonora-src/ios/app/Info.plist Sonora.app/Info.plist
+          python3 sonora-src/scripts/generate-icons.py --ios Sonora.app
+          codesign --force --sign - Sonora.app
+          zip -r sonora-simulator-app.zip Sonora.app
+          ls -lh sonora-simulator-app.zip
+          file Sonora.app/sonora_ios
+
+      - name: Boot simulator, install, launch, screenshot
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devices:
+                  name = d.get("name", "")
+                  if name.startswith("iPhone") and d.get("isAvailable", True):
+                      # Prefer a current Pro model, then any iPhone; newest runtime last in sort.
+                      score = (runtime, "Pro" in name, name)
+                      candidates.append((score, d["udid"], name, runtime))
+          if not candidates:
+              raise SystemExit("no available iPhone simulator")
+          candidates.sort()
+          _, udid, name, runtime = candidates[-1]
+          print(udid)
+          print(f"selected {name} ({runtime})", file=sys.stderr)
+          ')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" Sonora.app
+          xcrun simctl launch "$UDID" dev.sonora.ios
+          sleep 8
+          xcrun simctl io "$UDID" screenshot simulator-08s.png
+          sleep 12
+          xcrun simctl io "$UDID" screenshot simulator-20s.png
+          xcrun simctl spawn "$UDID" launchctl list | grep -i sonora || true
+          ls -lh simulator-*.png
+
+      - name: Collect simulator crash reports
+        if: always()
+        run: |
+          mkdir -p simulator-diagnostics
+          cp ~/Library/Logs/DiagnosticReports/*sonora* simulator-diagnostics/ 2>/dev/null || true
+          ls -la simulator-diagnostics
+
+      - name: Upload simulator app and screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sonora-ios-simulator
+          path: |
+            sonora-simulator-app.zip
+            simulator-08s.png
+            simulator-20s.png
+            simulator-diagnostics
+          if-no-files-found: ignore
+
+      - name: Upload build logs (always)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ios-build-logs
+          path: cargo-build.log
+          if-no-files-found: ignore
