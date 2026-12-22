@@ -4,11 +4,12 @@
 //! previews the join on a loop from the moment it opens, the way
 //! Spotify's editor does, restarting shortly after a control settles;
 //! `Playback` puts back whatever it was playing when the preview ends. The
-//! pair's waveforms stand in the timeline where one could be read, over a
-//! minimap of each whole track, and dragging a lane moves that side's edge
-//! the way Spotify's editor moves it, with arrows for a 10ms step while a
-//! lane was just touched. Where no waveform could be read the lanes show
-//! the envelope alone.
+//! pair's waveforms stand in the timeline where one could be read, and
+//! dragging a lane moves that side's edge the way Spotify's editor moves
+//! it, the waveform following the finger, with arrows for a 10ms step and
+//! a minimap of each whole track standing in for the track rows while a
+//! lane was just touched. The fade's length is the slider's alone. Where
+//! no waveform could be read the lanes show the envelope alone.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -39,7 +40,7 @@ const PREVIEW_RESTART: Duration = Duration::from_millis(600);
 /// between them.
 const TIMELINE_HEIGHT: gpui::Pixels = px(144.);
 /// How tall a whole track's minimap stands over or under the timeline.
-const MINIMAP_HEIGHT: gpui::Pixels = px(36.);
+const MINIMAP_HEIGHT: gpui::Pixels = px(34.);
 /// How long the 10ms arrows stand after a lane was last touched.
 const ARROWS_FOR: Duration = Duration::from_millis(2500);
 /// One arrow press, in seconds.
@@ -52,12 +53,12 @@ const LEAD: f64 = 3.;
 type LaneWave = Option<(Rc<Vec<f32>>, f64, f64)>;
 
 /// Which part of the join a timeline drag or arrow shapes: the outgoing
-/// lane's end, the incoming lane's start, or the fade between them.
+/// lane's end or the incoming lane's start. The fade's length is shaped
+/// by its slider alone, so a lane drag never fights it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DragKind {
     EndTrim,
     StartOffset,
-    Fade,
 }
 
 impl DragKind {
@@ -66,7 +67,6 @@ impl DragKind {
         match self {
             DragKind::EndTrim => value.end_trim,
             DragKind::StartOffset => value.start_offset,
-            DragKind::Fade => value.fade_seconds,
         }
     }
 
@@ -77,13 +77,14 @@ impl DragKind {
         match self {
             DragKind::EndTrim => value.end_trim = stepped.clamp(0., MAX_EDGE_SECONDS),
             DragKind::StartOffset => value.start_offset = stepped.clamp(0., MAX_EDGE_SECONDS),
-            DragKind::Fade => value.fade_seconds = stepped.clamp(0., MAX_FADE_SECONDS),
         }
     }
 }
 
-/// A timeline drag under way: what it shapes, where the finger started, the
-/// value then, and how many seconds a pixel of travel is worth.
+/// A timeline or minimap drag under way: what it shapes, where the finger
+/// started, the value then, and how many seconds a pixel of travel is
+/// worth, signed so the waveform or the minimap's marker follows the
+/// finger whichever of them is being dragged.
 struct Dragging {
     kind: DragKind,
     start_x: f32,
@@ -237,6 +238,9 @@ pub(crate) struct MixEditor {
     arrows: Option<Task<()>>,
     /// Where the timeline was last drawn, for telling a drag's lane.
     timeline_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where each minimap was last drawn, outgoing first, for telling a
+    /// drag on one from a page scroll.
+    minimap_bounds: [Rc<Cell<Bounds<Pixels>>>; 2],
     /// Whether this timeline claimed the touch drag now in progress, as a
     /// scrubber claims its own.
     touch_claimed: Rc<Cell<bool>>,
@@ -289,6 +293,10 @@ impl MixEditor {
             touched: None,
             arrows: None,
             timeline_bounds: Rc::new(Cell::new(Bounds::default())),
+            minimap_bounds: [
+                Rc::new(Cell::new(Bounds::default())),
+                Rc::new(Cell::new(Bounds::default())),
+            ],
             touch_claimed: Rc::new(Cell::new(false)),
             sliders: Field::ALL.map(|field| ScrubberState::new(field.id())),
             focus: ModalFocus::new(cx),
@@ -648,23 +656,15 @@ impl MixEditor {
         )
     }
 
-    /// Which part of the join a press at `position` shapes: the fade's end
-    /// where the finger lands near it or between the lanes, the outgoing
-    /// lane's end above, the incoming lane's start below.
-    fn drag_kind_at(&self, position: Point<Pixels>, value: &MixTransition) -> Option<DragKind> {
+    /// Which part of the join a press at `position` on the timeline
+    /// shapes: the outgoing lane's end above, the incoming lane's start
+    /// below.
+    fn drag_kind_at(&self, position: Point<Pixels>) -> Option<DragKind> {
         let bounds = self.timeline_bounds.get();
         if bounds.size.width <= px(0.) || !bounds.contains(&position) {
             return None;
         }
-        let (_, fade_to, _) = Self::span(value);
-        let fade_end = bounds.origin.x + bounds.size.width * fade_to;
         let down = (position.y - bounds.origin.y) / bounds.size.height;
-        if value.fade_seconds > 0. && (position.x - fade_end).abs() <= px(28.) {
-            return Some(DragKind::Fade);
-        }
-        if (0.43..=0.57).contains(&down) {
-            return Some(DragKind::Fade);
-        }
         Some(match down < 0.5 {
             true => DragKind::EndTrim,
             false => DragKind::StartOffset,
@@ -672,23 +672,67 @@ impl MixEditor {
     }
 
     /// Starts shaping the join from a press on the timeline. The waveform
-    /// follows the finger, so dragging a lane left holds more of that
-    /// track and right holds less; dragging the fade's end stretches it.
+    /// follows the finger: dragging the outgoing lane right stops that
+    /// track sooner, so more of its end is trimmed, and dragging the
+    /// incoming lane right starts that track sooner, so less of its head
+    /// is skipped.
     fn begin_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let Some(editing) = &self.editing else {
             return false;
         };
         let value = editing.value;
-        let Some(kind) = self.drag_kind_at(position, &value) else {
+        let Some(kind) = self.drag_kind_at(position) else {
             return false;
         };
         let bounds = self.timeline_bounds.get();
         let (_, _, total) = Self::span(&value);
+        let per_px = total / f64::from(bounds.size.width).max(1.);
         self.dragging = Some(Dragging {
             kind,
             start_x: f32::from(position.x),
             start_value: kind.get(&value),
-            seconds_per_px: total / f64::from(bounds.size.width).max(1.),
+            seconds_per_px: match kind {
+                DragKind::EndTrim => per_px,
+                DragKind::StartOffset => -per_px,
+            },
+        });
+        self.touched = Some(kind);
+        self.arrows = None;
+        cx.notify();
+        true
+    }
+
+    /// Starts shaping the join from a press on a minimap, whose marker
+    /// follows the finger along the whole track: right stops the outgoing
+    /// track later, so less is trimmed, and starts the incoming one
+    /// later, so more of its head is skipped.
+    fn begin_minimap_drag(
+        &mut self,
+        outgoing: bool,
+        position: Point<Pixels>,
+        duration: f64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editing) = &self.editing else {
+            return false;
+        };
+        let bounds = self.minimap_bounds[usize::from(!outgoing)].get();
+        if duration <= 0. || bounds.size.width <= px(0.) || !bounds.contains(&position) {
+            return false;
+        }
+        let kind = match outgoing {
+            true => DragKind::EndTrim,
+            false => DragKind::StartOffset,
+        };
+        let per_px = duration / f64::from(bounds.size.width).max(1.);
+        self.dragging = Some(Dragging {
+            kind,
+            start_x: f32::from(position.x),
+            start_value: kind.get(&editing.value),
+            seconds_per_px: match kind {
+                DragKind::EndTrim => -per_px,
+                DragKind::StartOffset => per_px,
+            },
         });
         self.touched = Some(kind);
         self.arrows = None;
@@ -703,11 +747,9 @@ impl MixEditor {
         };
         let travelled =
             f64::from(f32::from(position.x) - dragging.start_x) * dragging.seconds_per_px;
-        let seconds = match dragging.kind {
-            DragKind::Fade => dragging.start_value + travelled,
-            DragKind::EndTrim | DragKind::StartOffset => dragging.start_value - travelled,
-        };
-        dragging.kind.set(&mut editing.value, seconds);
+        dragging
+            .kind
+            .set(&mut editing.value, dragging.start_value + travelled);
         cx.notify();
     }
 
@@ -729,9 +771,12 @@ impl MixEditor {
         let Some(editing) = &mut self.editing else {
             return;
         };
+        // The waveform steps the way the arrow points, as a lane drag
+        // moves it: right trims more of the outgoing end and skips less
+        // of the incoming head.
         let step = match kind {
-            DragKind::Fade => direction * NUDGE,
-            DragKind::EndTrim | DragKind::StartOffset => -direction * NUDGE,
+            DragKind::EndTrim => direction * NUDGE,
+            DragKind::StartOffset => -direction * NUDGE,
         };
         let seconds = kind.get(&editing.value) + step;
         kind.set(&mut editing.value, seconds);
@@ -802,17 +847,20 @@ impl MixEditor {
         levels[first..last].iter().copied().reduce(f32::max)
     }
 
-    /// One whole track as a minimap: its waveform where one could be read,
-    /// a plain band where not, with the span the join takes from it shaded
-    /// and the edge the fade meets marked. The outgoing track shades from
-    /// where its fade starts to where it stops; the incoming one from
-    /// where it starts to where its fade ends.
+    /// One whole track as a minimap, standing in for its track row while
+    /// a lane was just touched, as Spotify's editor shows it: its waveform
+    /// where one could be read, a plain band where not, with the span the
+    /// join takes from it shaded and the edge the fade meets marked. The
+    /// outgoing track shades from where its fade starts to where it stops;
+    /// the incoming one from where it starts to where its fade ends.
+    /// Dragging it moves that edge along the whole track, claimed so the
+    /// page does not scroll under the finger.
     fn minimap(
         &self,
         track: &Track,
         outgoing: bool,
         value: &MixTransition,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = *cx.theme();
         let levels = track
@@ -837,6 +885,10 @@ impl MixEditor {
         let bars = theme.muted_foreground.opacity(0.55);
         let shade = theme.progress_bar.opacity(0.25);
         let mark_color = theme.progress_bar;
+        let bounds_cell = self.minimap_bounds[usize::from(!outgoing)].clone();
+        let claimed = self.touch_claimed.clone();
+        let editor = cx.entity().downgrade();
+        let drag_seconds = duration.unwrap_or(0.);
         div()
             .id(match outgoing {
                 true => "mix-minimap-prev",
@@ -854,10 +906,79 @@ impl MixEditor {
             .border_1()
             .border_color(theme.border)
             .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if this.begin_minimap_drag(outgoing, event.position, drag_seconds, cx) {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.dragging.is_some() {
+                    this.move_drag(event.position, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)),
+            )
             .child(
                 canvas(
-                    |bounds, _, _| bounds,
+                    move |bounds, _, _| {
+                        bounds_cell.set(bounds);
+                        bounds
+                    },
                     move |_, bounds, window, _| {
+                        // The touch drag is claimed the way the timeline
+                        // claims its own, so dragging the minimap shapes
+                        // the join instead of scrolling the page.
+                        window.on_mouse_event({
+                            let claimed = claimed.clone();
+                            let editor = editor.clone();
+                            move |event: &TouchDragEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble {
+                                    return;
+                                }
+                                match event.phase {
+                                    TouchPhase::Started => {
+                                        let began = editor
+                                            .update(cx, |this, cx| {
+                                                this.begin_minimap_drag(
+                                                    outgoing,
+                                                    event.start_position,
+                                                    drag_seconds,
+                                                    cx,
+                                                )
+                                            })
+                                            .unwrap_or(false);
+                                        if began {
+                                            claimed.set(true);
+                                            window.prevent_default();
+                                        }
+                                    }
+                                    TouchPhase::Moved if claimed.get() => {
+                                        window.prevent_default();
+                                        editor
+                                            .update(cx, |this, cx| {
+                                                this.move_drag(event.position, cx)
+                                            })
+                                            .ok();
+                                    }
+                                    TouchPhase::Ended | TouchPhase::Cancelled if claimed.get() => {
+                                        claimed.set(false);
+                                        window.prevent_default();
+                                        editor.update(cx, |this, cx| this.end_drag(cx)).ok();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
                         let width = bounds.size.width;
                         let height = bounds.size.height;
                         window.paint_quad(fill(bounds, band));
@@ -915,8 +1036,8 @@ impl MixEditor {
     /// incoming one: each lane's waveform where one could be read, its
     /// level line through the fade over that, the fade shaded, and a
     /// playhead where the looping preview stands. Dragging a lane moves
-    /// that side's edge, dragging the fade's end stretches it, and the
-    /// touched part's 10ms arrows stand at the lane's sides.
+    /// that side's edge, and the touched part's 10ms arrows stand at the
+    /// lane's sides.
     fn timeline(
         &self,
         value: &MixTransition,
@@ -969,7 +1090,6 @@ impl MixEditor {
         let arrows = self.touched.map(|kind| {
             let down = match kind {
                 DragKind::EndTrim => 0.25,
-                DragKind::Fade => 0.5,
                 DragKind::StartOffset => 0.75,
             };
             let arrow = |id: &'static str,
@@ -1062,8 +1182,8 @@ impl MixEditor {
                                                 this.begin_drag(event.start_position, cx)
                                             })
                                             .unwrap_or(false);
-                                        claimed.set(began);
                                         if began {
+                                            claimed.set(true);
                                             window.prevent_default();
                                         }
                                     }
@@ -1167,22 +1287,13 @@ impl MixEditor {
                                 window.paint_path(path, line);
                             }
                         }
-                        // the fade's end, gripped to stretch it
+                        // where the fade ends; its length is the slider's
+                        // to shape, so nothing here is gripped
                         if fade_to > fade_from {
                             window.paint_quad(fill(
                                 gpui::Bounds::new(
                                     point(bounds.left() + width * fade_to, bounds.top()),
                                     gpui::size(px(2.), height),
-                                ),
-                                line,
-                            ));
-                            window.paint_quad(fill(
-                                gpui::Bounds::new(
-                                    point(
-                                        bounds.left() + width * fade_to - px(3.),
-                                        bounds.top() + height * 0.5 - px(10.),
-                                    ),
-                                    gpui::size(px(8.), px(20.)),
                                 ),
                                 line,
                             ));
@@ -1394,11 +1505,15 @@ impl Render for MixEditor {
             .close_button()
             .focus(self.focus.handle())
             .when_some(playlist, |modal, name| modal.detail(name))
-            .child(self.track_row(&first, cx))
-            .child(self.minimap(&first, true, &value, cx))
+            .child(match self.touched.is_some() {
+                true => self.minimap(&first, true, &value, cx),
+                false => self.track_row(&first, cx),
+            })
             .child(self.timeline(&value, &first, &second, cx))
-            .child(self.minimap(&second, false, &value, cx))
-            .child(self.track_row(&second, cx))
+            .child(match self.touched.is_some() {
+                true => self.minimap(&second, false, &value, cx),
+                false => self.track_row(&second, cx),
+            })
             .child(
                 div()
                     .text_size(theme.text(Text::Small))

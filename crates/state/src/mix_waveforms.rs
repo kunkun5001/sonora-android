@@ -3,19 +3,21 @@
 //!
 //! A waveform comes from wherever one can be had without fetching audio for
 //! the drawing: a provider that draws its own (SoundCloud), a local file
-//! decoded where it lies, or a downloaded YouTube track, whose kept bytes
-//! are the plain audio YouTube sent. The other streaming providers keep
-//! their downloads protected in their own way (Spotify's audio key,
-//! Deezer's striping, Apple's Widevine, Tidal's), and the plain-download
-//! servers keep theirs under a server identity only their engine knows, so
-//! those pairs draw the envelope alone, as every pair did before.
+//! decoded where it lies, a downloaded YouTube track, whose kept bytes
+//! are the plain audio YouTube sent, or a provider that reads one out of
+//! its kept copy itself (Spotify decrypts a download with the key sealed
+//! beside it). The other streaming providers keep their downloads
+//! protected in ways nobody here opens (Deezer's striping, Apple's
+//! Widevine, Tidal's), and the plain-download servers keep theirs under a
+//! server identity only their engine knows, so those pairs, and a Spotify
+//! pair not downloaded, draw the envelope alone, as every pair did before.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, Entity, Task};
-use music::features::Waveforms;
+use music::features::{KeptWaveforms, Waveforms};
 use music::vault::Vault;
 use music::{Track, TrackId};
 
@@ -72,7 +74,7 @@ impl MixWaveforms {
             let Some(id) = track.id.clone() else {
                 continue;
             };
-            if self.levels.contains_key(&id) || self.loading.contains(&id) {
+            if self.loading.contains(&id) {
                 continue;
             }
             let features = self
@@ -81,6 +83,16 @@ impl MixWaveforms {
                 .features_of(Shelf::of_track(&id))
                 .clone();
             let drawn = features.get::<dyn Waveforms>();
+            let kept = features.get::<dyn KeptWaveforms>();
+            // A waveform already read stands. One found missing stands too,
+            // unless it could have arrived since as a download, which is
+            // cheap to ask about again where the provider reads its kept
+            // copies.
+            match self.levels.get(&id) {
+                Some(Some(_)) => continue,
+                Some(None) if kept.is_none() => continue,
+                _ => {}
+            }
             let listed = match &id {
                 TrackId::Provider(listed) => Some(listed.clone()),
                 // A local file's id in its text form names its path, which
@@ -92,7 +104,7 @@ impl MixWaveforms {
                 (Some("youtube"), TrackId::Provider(listed)) => Some(listed.clone()),
                 _ => None,
             };
-            if drawn.is_none() && downloaded.is_none() {
+            if drawn.is_none() && kept.is_none() && downloaded.is_none() {
                 self.levels.insert(id, None);
                 continue;
             }
@@ -100,8 +112,16 @@ impl MixWaveforms {
             let vault = vault.clone();
             let task = self.io.load(
                 async move {
-                    if let (Some(drawn), Some(listed)) = (drawn, listed) {
-                        match drawn.waveform(&listed).await {
+                    if let (Some(drawn), Some(listed)) = (&drawn, &listed) {
+                        match drawn.waveform(listed).await {
+                            Ok(levels) => return Ok(levels),
+                            Err(error) => {
+                                log::warn!("mix: cannot read a waveform: {error:#}");
+                            }
+                        }
+                    }
+                    if let (Some(kept), Some(listed)) = (&kept, &listed) {
+                        match kept.kept_waveform(listed, vault.clone()).await {
                             Ok(levels) => return Ok(levels),
                             Err(error) => {
                                 log::warn!("mix: cannot read a waveform: {error:#}");

@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Crossfade every track into the next, from a switch and a length in playback settings.
 - A playlist pair with a saved mix transition joins by its own fade, curve, offsets and levels.
 - Edit how each playlist track joins the next, with presets and a looping preview.
-- The mix editor draws each track's waveform where one can be read, with a whole-track minimap, and dragging a waveform or its 10ms arrows shapes the join.
+- The mix editor draws each track's waveform where one can be read, downloaded Spotify tracks included, and dragging a waveform, its 10ms arrows or the whole-track minimap that appears while it is touched shapes the join.
 - While tracks fade into each other, the player already shows the next one.
 
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).

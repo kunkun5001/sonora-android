@@ -413,6 +413,22 @@ pub trait Waveforms: Send + Sync {
     async fn waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>>;
 }
 
+/// A downloaded track's waveform can be read out of the copy kept in the vault, where the
+/// provider keeps that copy in a protected form only it can open, as Spotify keeps its
+/// downloads encrypted under the granted audio key. A track that is not downloaded has no
+/// waveform this way; nothing is fetched for the drawing.
+#[async_trait]
+pub trait KeptWaveforms: Send + Sync {
+    /// How loud the downloaded track is at evenly spaced moments from its start to its end,
+    /// each from 0 to 1, read out of `vault`. `None` where the track is not downloaded or
+    /// its kept copy does not decode.
+    async fn kept_waveform(
+        &self,
+        track_id: &str,
+        vault: Arc<crate::vault::Vault>,
+    ) -> Result<Option<Vec<f32>>>;
+}
+
 /// A song's own page learns more about it than [`MusicApi::track`] does, as YouTube Music
 /// names each artist and the album only in the song's watch panel.
 #[async_trait]
@@ -543,6 +559,7 @@ impl Feature for dyn CommentLikes {}
 impl Feature for dyn CommentWriting {}
 impl Feature for dyn Reposts {}
 impl Feature for dyn Waveforms {}
+impl Feature for dyn KeptWaveforms {}
 impl Feature for dyn SongPages {}
 impl Feature for Playcounts {}
 impl Feature for Transcodes {}

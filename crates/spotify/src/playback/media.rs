@@ -166,6 +166,38 @@ fn read_saved(shelf: Option<&Shelf>, id: &str) -> Result<(Facts, Media)> {
     Ok((facts, media))
 }
 
+/// How loud a downloaded track is along its length, read by decrypting the
+/// kept copy with the key sealed beside it, the way playback opens it. A
+/// track that is not downloaded, or whose download was kept without its
+/// key, has no waveform this way.
+pub(crate) struct DownloadedWaveforms;
+
+#[async_trait]
+impl music::features::KeptWaveforms for DownloadedWaveforms {
+    async fn kept_waveform(
+        &self,
+        track_id: &str,
+        vault: Arc<music::vault::Vault>,
+    ) -> Result<Option<Vec<f32>>> {
+        let id = track_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let shelf = vault.shelf("spotify");
+            let Ok((facts, mut media)) = read_saved(Some(&shelf), &id) else {
+                return Ok(None);
+            };
+            if facts.key.is_none() {
+                return Ok(None);
+            }
+            // The audio starts past the header the seek steps over, as in
+            // playback's open.
+            media.seek(SeekFrom::Start(0))?;
+            music::waveform::peaks(media, 600)
+        })
+        .await
+        .context("cannot read the downloaded waveform")?
+    }
+}
+
 #[async_trait]
 impl Fetch for Audio {
     type Loaded = Loaded;

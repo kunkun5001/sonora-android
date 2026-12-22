@@ -1,6 +1,6 @@
 mod media;
 
-pub(super) use media::offline;
+pub(super) use media::{DownloadedWaveforms, offline};
 
 use std::sync::Arc;
 use std::time::Duration;
