@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Editing a mix transition opens its own screen instead of a sheet.
+- A mix transition's start and end may stand anywhere in their tracks.
 - In portrait, scrolling down folds the title bar, bottom tabs and library
   chips away; scrolling up brings them back.
 - The portrait library chips along the top of the page are larger.

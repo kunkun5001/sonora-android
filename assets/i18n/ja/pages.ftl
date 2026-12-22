@@ -92,6 +92,7 @@ mix-from-gain = 前の曲の音量
 mix-to-gain = 次の曲の音量
 mix-seconds = { $seconds }秒
 mix-seconds-fraction = { $seconds }秒
+mix-minutes-seconds = { $minutes }:{ $seconds }
 mix-decibels = { $decibels } dB
 mix-preview = 試聴
 mix-preview-again = もう一度試聴

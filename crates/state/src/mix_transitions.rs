@@ -17,13 +17,18 @@ use crate::{Session, Shelf};
 
 /// The longest fade a pair or the always-on crossfade may take, in seconds.
 pub const MAX_FADE_SECONDS: f64 = 12.0;
-/// The furthest a pair may move either track's edge, in seconds.
-pub const MAX_EDGE_SECONDS: f64 = 30.0;
 /// The most a pair may raise or lower either side, in decibels.
 pub const MAX_GAIN_DB: f64 = 12.0;
+/// How far a hand-edited database may move either track's edge before the
+/// value stops being a span at all, in seconds. The editor itself holds an
+/// edge only inside its own track, the way Spotify's editor does, so this
+/// sits far past any track and exists so a stored infinity or a stray
+/// enormous number cannot overflow a `Duration`.
+const EDGE_SANITY_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 
-/// One pair's saved join, as the editor set it. Values are held inside their
-/// bounds when read back, whatever a hand-edited database says.
+/// One pair's saved join, as the editor set it. The fade and the levels are
+/// held inside their bounds when a plan is made, whatever a hand-edited
+/// database says; either edge may stand anywhere in its track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixTransition {
     pub fade_seconds: f64,
@@ -49,16 +54,35 @@ impl Default for MixTransition {
 }
 
 impl MixTransition {
-    /// The plan the engine mixes this pair by.
+    /// The plan the engine mixes this pair by. Either edge may stand
+    /// anywhere in its track, so nothing here holds them to a span of
+    /// seconds; [`plan_within`](Self::plan_within) is where a plan meets
+    /// the two tracks it joins.
     pub fn plan(&self) -> Transition {
         Transition {
             fade: seconds(self.fade_seconds.clamp(0.0, MAX_FADE_SECONDS)),
             curve: self.curve,
-            start_offset: seconds(self.start_offset.clamp(0.0, MAX_EDGE_SECONDS)),
-            end_trim: seconds(self.end_trim.clamp(0.0, MAX_EDGE_SECONDS)),
+            start_offset: seconds(edge(self.start_offset)),
+            end_trim: seconds(edge(self.end_trim)),
             from_gain_db: self.from_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB) as f32,
             to_gain_db: self.to_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB) as f32,
         }
+    }
+
+    /// [`plan`](Self::plan) held inside the two tracks it joins: the
+    /// outgoing track cannot be trimmed past its own start, nor the
+    /// incoming one started past its own end, whatever was saved against
+    /// a longer pressing of either. A length of zero is a track whose
+    /// length nobody reported, and its edge stands as saved.
+    pub fn plan_within(&self, from: Duration, to: Duration) -> Transition {
+        let mut plan = self.plan();
+        if !from.is_zero() {
+            plan.end_trim = plan.end_trim.min(from);
+        }
+        if !to.is_zero() {
+            plan.start_offset = plan.start_offset.min(to);
+        }
+        plan
     }
 }
 
@@ -314,6 +338,15 @@ fn seconds(seconds: f64) -> Duration {
     Duration::from_secs_f64(seconds.max(0.0))
 }
 
+/// One edge's saved seconds, held to a span a `Duration` can carry. A value
+/// that is not a number at all reads as no move, rather than as a panic.
+fn edge(seconds: f64) -> f64 {
+    match seconds.is_finite() {
+        true => seconds.clamp(0.0, EDGE_SANITY_SECONDS),
+        false => 0.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,8 +468,26 @@ mod tests {
         .plan();
         assert_eq!(plan.fade, Duration::from_secs(12));
         assert_eq!(plan.start_offset, Duration::ZERO);
-        assert_eq!(plan.end_trim, Duration::from_secs(30));
+        // an edge stands wherever in its track it was put, past thirty
+        // seconds as readily as inside them
+        assert_eq!(plan.end_trim, Duration::from_secs(90));
         assert_eq!(plan.from_gain_db, -12.0);
         assert_eq!(plan.to_gain_db, 12.0);
+    }
+
+    #[test]
+    fn a_plan_stands_inside_the_tracks_it_joins() {
+        let transition = MixTransition {
+            start_offset: 240.0,
+            end_trim: 240.0,
+            ..MixTransition::default()
+        };
+        let plan = transition.plan_within(Duration::from_secs(180), Duration::from_secs(200));
+        assert_eq!(plan.end_trim, Duration::from_secs(180));
+        assert_eq!(plan.start_offset, Duration::from_secs(200));
+        // a track whose length nobody reported keeps its edge as saved
+        let plan = transition.plan_within(Duration::ZERO, Duration::ZERO);
+        assert_eq!(plan.end_trim, Duration::from_secs(240));
+        assert_eq!(plan.start_offset, Duration::from_secs(240));
     }
 }

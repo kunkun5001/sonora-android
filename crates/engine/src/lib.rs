@@ -1551,8 +1551,15 @@ fn maybe_start_transition<F: Fetch>(
     }
     // a fade the incoming track is too short to hold, or that the outgoing one
     // has already run past, joins gaplessly instead; a zero fade is a plain cut
-    // at the trim, which is a plan worth carrying out as it stands
-    if total == 0 && !plan.fade.is_zero() {
+    // at the trim, which is a plan worth carrying out as it stands. An incoming
+    // track started at its own end has nothing to fade in however long the
+    // fade stands, so it cuts where the fade would have begun and ends at
+    // once, rather than being opened again on every chunk until the outgoing
+    // track runs out and the trim is lost with it
+    let incoming_empty = incoming
+        .length
+        .is_some_and(|length| incoming.base >= length);
+    if total == 0 && !plan.fade.is_zero() && !incoming_empty {
         *queued = Some((incoming.id, incoming.loaded, Some(plan)));
         return None;
     }

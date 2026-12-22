@@ -95,8 +95,8 @@ pub use logging::log_file;
 pub use logic::live::ListenMode;
 pub use lyrics::{Lyrics, LyricsState};
 pub use mix_transitions::{
-    MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixPreset,
-    MixTransition, MixTransitions, scope as mix_scope,
+    MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixPreset, MixTransition, MixTransitions,
+    scope as mix_scope,
 };
 pub use mix_waveforms::MixWaveforms;
 pub use music::connect::{Elsewhere, Repeat};

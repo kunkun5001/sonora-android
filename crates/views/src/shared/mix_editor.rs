@@ -25,8 +25,8 @@ use gpui::{
 use i18n::t;
 use music::{Track, TransitionCurve};
 use state::{
-    Detail, Io, MAX_EDGE_SECONDS, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs,
-    MixTransition, MixWaveforms, Origin, Playback, Shelf, Sonora, mix_scope,
+    Detail, Io, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixTransition, MixWaveforms,
+    Origin, Playback, Shelf, Sonora, mix_scope,
 };
 use ui::{
     ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState, Switch,
@@ -76,13 +76,15 @@ impl DragKind {
         }
     }
 
-    /// Sets the value this kind shapes, held inside its bounds at the
-    /// 10ms step the arrows move by.
-    fn set(self, value: &mut MixTransition, seconds: f64) {
+    /// Sets the value this kind shapes, held inside its own track at the
+    /// 10ms step the arrows move by. Either edge may stand anywhere in
+    /// its track, as Spotify's editor lets it; `limit` is that track's
+    /// length in seconds.
+    fn set(self, value: &mut MixTransition, seconds: f64, limit: f64) {
         let stepped = (seconds * 100.).round() / 100.;
         match self {
-            DragKind::EndTrim => value.end_trim = stepped.clamp(0., MAX_EDGE_SECONDS),
-            DragKind::StartOffset => value.start_offset = stepped.clamp(0., MAX_EDGE_SECONDS),
+            DragKind::EndTrim => value.end_trim = stepped.clamp(0., limit),
+            DragKind::StartOffset => value.start_offset = stepped.clamp(0., limit),
         }
     }
 }
@@ -96,6 +98,8 @@ struct Dragging {
     start_x: f32,
     start_value: f64,
     seconds_per_px: f64,
+    /// How far the shaped edge may go: its own track's length.
+    limit: f64,
 }
 
 /// One slider of the sheet, over the field of the pair it shapes.
@@ -137,11 +141,13 @@ impl Field {
         }
     }
 
-    /// The slider's ends, in seconds or decibels as the field counts.
-    fn range(self) -> (f64, f64) {
+    /// The slider's ends, in seconds or decibels as the field counts. An
+    /// edge slider runs the whole of its own track, whose length the
+    /// caller hands in as `limit`.
+    fn range(self, limit: f64) -> (f64, f64) {
         match self {
             Field::Fade => (0., MAX_FADE_SECONDS),
-            Field::StartOffset | Field::EndTrim => (0., MAX_EDGE_SECONDS),
+            Field::StartOffset | Field::EndTrim => (0., limit),
             Field::FromGain | Field::ToGain => (-MAX_GAIN_DB, MAX_GAIN_DB),
         }
     }
@@ -158,8 +164,8 @@ impl Field {
 
     /// Sets the field from a slider fraction, in tenths of a second or
     /// half decibels.
-    fn set(self, value: &mut MixTransition, fraction: f32) {
-        let (low, high) = self.range();
+    fn set(self, value: &mut MixTransition, fraction: f32, limit: f64) {
+        let (low, high) = self.range(limit);
         let raw = low + f64::from(fraction.clamp(0., 1.)) * (high - low);
         let steps = match self {
             Field::FromGain | Field::ToGain => 2.,
@@ -175,9 +181,9 @@ impl Field {
         }
     }
 
-    fn fraction(self, value: &MixTransition) -> f32 {
-        let (low, high) = self.range();
-        ((self.get(value) - low) / (high - low)) as f32
+    fn fraction(self, value: &MixTransition, limit: f64) -> f32 {
+        let (low, high) = self.range(limit);
+        (((self.get(value) - low) / (high - low)) as f32).clamp(0., 1.)
     }
 
     fn label(self, value: &MixTransition) -> SharedString {
@@ -196,8 +202,26 @@ impl Field {
 }
 
 /// Whole seconds read plainly, a fraction keeps the digits it needs, down
-/// to the 10ms step the timeline arrows move by.
+/// to the 10ms step the timeline arrows move by. An edge may now stand
+/// minutes into its track, and past a minute it reads as minutes and
+/// seconds rather than as a count of seconds nobody can place.
 fn seconds_label(seconds: f64) -> SharedString {
+    if seconds >= 60. {
+        let minutes = (seconds / 60.).floor();
+        let rest = seconds - minutes * 60.;
+        let rest = match rest.fract() == 0. {
+            true => format!("{:02}", rest as i64),
+            false => {
+                let text = format!("{rest:05.2}");
+                text.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+        };
+        return t!(
+            "mix-minutes-seconds",
+            minutes = minutes as i64,
+            seconds = rest
+        );
+    }
     match seconds.fract() == 0. {
         true => t!("mix-seconds", seconds = seconds as i64),
         false => {
@@ -205,6 +229,18 @@ fn seconds_label(seconds: f64) -> SharedString {
             let text = text.trim_end_matches('0').trim_end_matches('.');
             t!("mix-seconds-fraction", seconds = text.to_owned())
         }
+    }
+}
+
+/// How far one edge may be shaped: the whole of its own track. A track
+/// whose length nobody reported keeps the span the editor always offered,
+/// or the value already saved against it when that stands further, so
+/// opening the screen never pulls a saved edge back on its own.
+fn edge_limit(track: &Track, current: f64) -> f64 {
+    let duration = track.duration.as_secs_f64();
+    match duration > 0. {
+        true => duration,
+        false => current.max(30.),
     }
 }
 
@@ -672,6 +708,23 @@ impl MixEditor {
         })
     }
 
+    /// How far the part `kind` shapes may go: the whole of its own track,
+    /// as the pair stands in the list now.
+    fn limit_for(&self, kind: DragKind, cx: &App) -> f64 {
+        let Some(editing) = &self.editing else {
+            return 0.;
+        };
+        let tracks = self.detail.read(cx).tracks();
+        let at = match kind {
+            DragKind::EndTrim => editing.from,
+            DragKind::StartOffset => editing.from + 1,
+        };
+        match tracks.get(at) {
+            Some(track) => edge_limit(track, kind.get(&editing.value)),
+            None => kind.get(&editing.value),
+        }
+    }
+
     /// Starts shaping the join from a press on the timeline. The waveform
     /// follows the finger: dragging the outgoing lane right stops that
     /// track sooner, so more of its end is trimmed, and dragging the
@@ -688,6 +741,7 @@ impl MixEditor {
         let bounds = self.timeline_bounds.get();
         let (_, _, total) = Self::span(&value);
         let per_px = total / f64::from(bounds.size.width).max(1.);
+        let limit = self.limit_for(kind, cx);
         self.dragging = Some(Dragging {
             kind,
             start_x: f32::from(position.x),
@@ -696,6 +750,7 @@ impl MixEditor {
                 DragKind::EndTrim => per_px,
                 DragKind::StartOffset => -per_px,
             },
+            limit,
         });
         self.touched = Some(kind);
         self.arrows = None;
@@ -726,6 +781,7 @@ impl MixEditor {
             false => DragKind::StartOffset,
         };
         let per_px = duration / f64::from(bounds.size.width).max(1.);
+        let limit = self.limit_for(kind, cx);
         self.dragging = Some(Dragging {
             kind,
             start_x: f32::from(position.x),
@@ -734,6 +790,7 @@ impl MixEditor {
                 DragKind::EndTrim => -per_px,
                 DragKind::StartOffset => per_px,
             },
+            limit,
         });
         self.touched = Some(kind);
         self.arrows = None;
@@ -748,9 +805,11 @@ impl MixEditor {
         };
         let travelled =
             f64::from(f32::from(position.x) - dragging.start_x) * dragging.seconds_per_px;
-        dragging
-            .kind
-            .set(&mut editing.value, dragging.start_value + travelled);
+        dragging.kind.set(
+            &mut editing.value,
+            dragging.start_value + travelled,
+            dragging.limit,
+        );
         cx.notify();
     }
 
@@ -769,6 +828,10 @@ impl MixEditor {
     /// One arrow press: the touched part steps 10ms the way the arrow
     /// points, the waveform following it, then saves and is heard.
     fn nudge(&mut self, kind: DragKind, direction: f64, cx: &mut Context<Self>) {
+        if self.editing.is_none() {
+            return;
+        }
+        let limit = self.limit_for(kind, cx);
         let Some(editing) = &mut self.editing else {
             return;
         };
@@ -780,7 +843,7 @@ impl MixEditor {
             DragKind::StartOffset => -direction * NUDGE,
         };
         let seconds = kind.get(&editing.value) + step;
-        kind.set(&mut editing.value, seconds);
+        kind.set(&mut editing.value, seconds, limit);
         self.touched = Some(kind);
         self.save(cx);
         self.schedule_preview_restart(cx);
@@ -1353,7 +1416,13 @@ impl MixEditor {
             .into_any_element()
     }
 
-    fn slider(&self, field: Field, value: &MixTransition, cx: &mut Context<Self>) -> AnyElement {
+    fn slider(
+        &self,
+        field: Field,
+        value: &MixTransition,
+        limit: f64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = *cx.theme();
         let label = field.label(value);
         let name = i18n::lookup(field.key(), None);
@@ -1386,7 +1455,7 @@ impl MixEditor {
                     .aria_label(name.clone())
                     .w_full()
                     .child(
-                        Scrubber::new(&self.sliders[field as usize], field.fraction(value))
+                        Scrubber::new(&self.sliders[field as usize], field.fraction(value, limit))
                             .name(name)
                             .value(label)
                             .colors(
@@ -1396,7 +1465,7 @@ impl MixEditor {
                             )
                             .on_move(cx.listener(move |this, fraction: &f32, _, cx| {
                                 if let Some(editing) = &mut this.editing {
-                                    field.set(&mut editing.value, *fraction);
+                                    field.set(&mut editing.value, *fraction, limit);
                                     cx.notify();
                                 }
                             }))
@@ -1587,7 +1656,15 @@ impl Render for MixEditor {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .children(Field::ALL.map(|field| self.slider(field, &value, cx))),
+                    .children(Field::ALL.map(|field| {
+                        // an edge slider runs the whole of its own track
+                        let limit = match field {
+                            Field::EndTrim => edge_limit(&first, value.end_trim),
+                            Field::StartOffset => edge_limit(&second, value.start_offset),
+                            _ => 0.,
+                        };
+                        self.slider(field, &value, limit, cx)
+                    })),
             )
             .child(
                 div()

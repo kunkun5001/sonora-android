@@ -99,6 +99,7 @@ mix-from-gain = Previous track level
 mix-to-gain = Next track level
 mix-seconds = { $seconds }s
 mix-seconds-fraction = { $seconds }s
+mix-minutes-seconds = { $minutes }:{ $seconds }
 mix-decibels = { $decibels } dB
 mix-preview = Preview
 mix-preview-again = Preview again

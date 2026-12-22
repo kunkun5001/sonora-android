@@ -2936,7 +2936,11 @@ impl Playback {
                             && self.station.is_none()
                             && current_kind == Some(QueueKind::Context)
                             && next_kind == QueueKind::Context;
-                        return applies.then(|| pair.plan());
+                        let from = self
+                            .track
+                            .as_ref()
+                            .map_or(Duration::ZERO, |track| track.duration);
+                        return applies.then(|| pair.plan_within(from, next.duration));
                     }
                 }
                 // the playlist's pairs are not in yet, so whether this pair has
@@ -3161,7 +3165,7 @@ impl Playback {
             return Err(refusal);
         }
         let from_id = from.id.clone().expect("a previewable pair has ids");
-        let plan = transition.plan();
+        let plan = transition.plan_within(from.duration, to.duration);
         let saved = match self.mix_preview.take() {
             Some(preview) => preview.saved,
             None => SavedPlayback {
