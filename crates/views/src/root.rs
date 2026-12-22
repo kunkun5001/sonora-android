@@ -818,7 +818,8 @@ impl Root {
         }
         let dialog_open = self.dialogs.any_open(window, cx)
             || self.jam_invite.read(cx).open(window, cx)
-            || self.theme_invite.read(cx).open(window, cx);
+            || self.theme_invite.read(cx).open(window, cx)
+            || ui::dialog_open();
         if dialog_open && ui::dismiss_dialog(window, cx) {
             return true;
         }

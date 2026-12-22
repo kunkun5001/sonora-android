@@ -1,6 +1,6 @@
 //! The playlist page's mix editor: the Mix toggle over the track list, the
-//! chip between each pair of neighbours while it is on, and the sheet a
-//! chip opens. A pair's join is saved the moment it is shaped. The sheet
+//! chip between each pair of neighbours while it is on, and the screen a
+//! chip opens. A pair's join is saved the moment it is shaped. The screen
 //! previews the join on a loop from the moment it opens, the way
 //! Spotify's editor does, restarting shortly after a control settles;
 //! `Playback` puts back whatever it was playing when the preview ends.
@@ -11,7 +11,7 @@ use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, MouseUpEvent, PathBuilder, Render, SharedString, Task,
-    WeakEntity, Window, canvas, div, fill, point, px, svg,
+    WeakEntity, Window, canvas, div, fill, point, px,
 };
 use i18n::t;
 use music::{Track, TransitionCurve};
@@ -29,7 +29,7 @@ use ui::{
 const PREVIEW_RESTART: Duration = Duration::from_millis(600);
 /// How tall the preview timeline stands, its two lanes and the room
 /// between them.
-const TIMELINE_HEIGHT: gpui::Pixels = px(96.);
+const TIMELINE_HEIGHT: gpui::Pixels = px(144.);
 
 /// One slider of the sheet, over the field of the pair it shapes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,7 +131,7 @@ fn seconds_label(seconds: f64) -> SharedString {
     }
 }
 
-/// The pair whose sheet is open, by its place in the playlist and the ids
+/// The pair whose screen is open, by its place in the playlist and the ids
 /// that stood there when it opened, so a list that moves under it closes
 /// the sheet rather than editing another pair.
 struct Editing {
@@ -151,8 +151,8 @@ pub(crate) struct MixEditor {
     enabled: bool,
     pairs: MixPairs,
     editing: Option<Editing>,
-    /// Whether the sheet's preview loops on its own, from opening until
-    /// it is stopped or the sheet closes.
+    /// Whether the screen's preview loops on its own, from opening until
+    /// it is stopped or the screen closes.
     auto_preview: bool,
     /// The wait for a control to rest before the preview restarts.
     restart: Option<Task<()>>,
@@ -396,7 +396,7 @@ impl MixEditor {
             value: saved.unwrap_or_default(),
             saved: saved.is_some(),
         });
-        // The preview starts with the sheet and loops until it closes,
+        // The preview starts with the screen and loops until it closes,
         // so shaping the join is heard as it is shaped.
         self.auto_preview = true;
         self.preview(cx);
@@ -441,7 +441,7 @@ impl MixEditor {
         cx.notify();
     }
 
-    /// Forgets the open pair's join and closes the sheet on it.
+    /// Forgets the open pair's join and closes the screen on it.
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some((scope, provider, playlist)), Some(editing)) =
             (self.key.clone(), self.editing.as_ref())
@@ -516,52 +516,35 @@ impl MixEditor {
         }));
     }
 
-    /// The two tracks the open pair joins, cover and name either side of
-    /// the arrow between them.
-    fn pair_row(&self, from: &Track, to: &Track, cx: &App) -> AnyElement {
+    /// One of the two tracks the open pair joins, cover and name, standing
+    /// over or under the timeline the way Spotify's editor stands them.
+    fn track_row(&self, track: &Track, cx: &App) -> AnyElement {
         let theme = *cx.theme();
-        let side = |track: &Track| {
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .child(
-                    Artwork::new(track.cover.as_deref().map(SharedString::from))
-                        .size(theme.metrics.thumb)
-                        .corner_radius(theme.radius)
-                        .flex_none(),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(track.name.clone()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(theme.text(Text::Small))
-                                .text_color(theme.muted_foreground)
-                                .child(track.artists.to_string()),
-                        ),
-                )
-        };
         div()
             .flex()
             .items_center()
             .gap_2()
-            .child(side(from))
             .child(
-                svg()
-                    .path(icons::path("icons/chevron-right.svg"))
-                    .flex_none()
-                    .size(theme.text(Text::Body))
-                    .text_color(theme.muted_foreground),
+                Artwork::new(track.cover.as_deref().map(SharedString::from))
+                    .size(theme.metrics.thumb)
+                    .corner_radius(theme.radius)
+                    .flex_none(),
             )
-            .child(side(to))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(track.name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(theme.text(Text::Small))
+                            .text_color(theme.muted_foreground)
+                            .child(track.artists.to_string()),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -788,7 +771,6 @@ impl Render for MixEditor {
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.timeline(&value, cx))
             .child(
                 div()
                     .text_size(theme.text(Text::Small))
@@ -836,11 +818,20 @@ impl Render for MixEditor {
                 )
             });
 
+        let playlist = self
+            .detail
+            .read(cx)
+            .playlist()
+            .map(|list| list.name.clone());
         let modal = Modal::new("mix-editor", t!("mix-editor-title"))
-            .sheet()
+            .page()
             .close_button()
             .focus(self.focus.handle())
-            .child(self.pair_row(&first, &second, cx))
+            .when_some(playlist, |modal, name| modal.detail(name))
+            .child(self.track_row(&first, cx))
+            .child(self.timeline(&value, cx))
+            .child(self.track_row(&second, cx))
+            .child(preview)
             .child(
                 div()
                     .flex()
@@ -864,7 +855,6 @@ impl Render for MixEditor {
                     .child(Label::new(t!("mix-curve")).spoken("mix-curve-label"))
                     .child(div().flex().child(curves)),
             )
-            .child(preview)
             .child(
                 div()
                     .text_size(theme.text(Text::Small))

@@ -234,6 +234,9 @@ pub struct Modal {
     /// Whether the dialog stands as a sheet along the window's bottom edge in a
     /// portrait window, the way a menu sheet does, rather than centred.
     sheet: bool,
+    /// Whether the dialog stands as its own screen, filling the window
+    /// rather than floating over it.
+    page: bool,
 }
 
 impl Modal {
@@ -252,6 +255,7 @@ impl Modal {
             submit: None,
             close_button: false,
             sheet: false,
+            page: false,
         }
     }
 
@@ -295,6 +299,19 @@ impl Modal {
     /// the frame lifts clear of the keyboard.
     pub fn sheet(mut self) -> Self {
         self.sheet = true;
+        self
+    }
+
+    /// Stands the dialog as its own screen: the panel fills the window in
+    /// portrait, and the room under the title bar in landscape, capped at
+    /// the width a page grows to and centred in what is left. Nothing of
+    /// the page behind shows or takes a tap, and there is no outside to
+    /// click away to; the close button, escape and system back dismiss it
+    /// as they dismiss any dialog. For an editor the listener settles
+    /// into, the way Spotify's transition editor is a screen of its own
+    /// rather than a sheet over the playlist.
+    pub fn page(mut self) -> Self {
+        self.page = true;
         self
     }
 
@@ -354,6 +371,7 @@ impl RenderOnce for Modal {
             submit,
             close_button,
             sheet,
+            page,
         } = self;
         // However the dialog closes through its dismiss, it stops being the
         // one back would close; a stale entry would swallow a press.
@@ -391,10 +409,11 @@ impl RenderOnce for Modal {
         let close = dismiss.clone().filter(|_| close_button);
         let mut overrides = std::mem::take(base.style());
         let viewport = window.viewport_size();
-        let sheet = sheet && viewport.height > viewport.width;
-        if sheet {
-            // A sheet stands at its own width and height whatever panel size
-            // the dialog was given, as a menu sheet does.
+        let portrait = viewport.height > viewport.width;
+        let sheet = sheet && !page && portrait;
+        if sheet || page {
+            // A sheet or a page stands at its own width and height whatever
+            // panel size the dialog was given, as a menu sheet does.
             overrides.size.width = None;
             overrides.min_size.width = None;
             overrides.max_size.height = None;
@@ -412,9 +431,17 @@ impl RenderOnce for Modal {
         // modal or crop it. The scrim dims the title bar with the rest of the window, and the
         // panel centres in the room under the bar.
         let chrome = snapped(theme.metrics.title_bar, window);
+        // A page in portrait covers the title bar with the rest of the
+        // window; in landscape it keeps the bar, as a content page does,
+        // and fills the room under it.
+        let page_top = match portrait {
+            true => Pixels::ZERO,
+            false => chrome,
+        };
         let frame = div()
             .w(viewport.width)
             .h(viewport.height)
+            .when(page, |frame| frame.pt(page_top).items_center())
             .when_else(
                 sheet,
                 |frame| {
@@ -426,8 +453,11 @@ impl RenderOnce for Modal {
                 },
                 |frame| {
                     frame
-                        .p(theme.metrics.inset)
-                        .pt(chrome + theme.metrics.inset)
+                        .when(!page, |frame| {
+                            frame
+                                .p(theme.metrics.inset)
+                                .pt(chrome + theme.metrics.inset)
+                        })
                         .items_center()
                 },
             )
@@ -441,7 +471,13 @@ impl RenderOnce for Modal {
                     Shield::new(id.clone())
                         .absolute()
                         .inset_0()
-                        .bg(theme.overlay)
+                        .bg(match page {
+                            // The ground a page stands on is the page's own
+                            // surface, so the margins beside a capped panel
+                            // read as the screen, not as a dimmed playlist.
+                            true => theme.popover,
+                            false => theme.overlay,
+                        })
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         // Dismiss on the click, not the press: closing on the
                         // press would hand the release to whatever stands
@@ -450,8 +486,11 @@ impl RenderOnce for Modal {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            if let Some(outside) = &outside {
-                                outside(&(), window, cx);
+                            // A page has no outside to click away to.
+                            if !page {
+                                if let Some(outside) = &outside {
+                                    outside(&(), window, cx);
+                                }
                             }
                         }),
                 )
@@ -466,26 +505,38 @@ impl RenderOnce for Modal {
                     .when_some(about, |this, detail| this.aria_description(detail))
                     .relative()
                     .occlude()
+                    .when(page, |panel| {
+                        panel
+                            .w(viewport.width.min(theme.metrics.page))
+                            .h(viewport.height - page_top)
+                    })
                     .when_else(
                         sheet,
                         |panel| panel.w_full().max_h(viewport.height * SHEET_TALL),
                         |panel| {
-                            panel
-                                .w(theme.metrics.cover * WIDTH)
-                                .max_w_full()
-                                .max_h_full()
+                            panel.when(!page, |panel| {
+                                panel
+                                    .w(theme.metrics.cover * WIDTH)
+                                    .max_w_full()
+                                    .max_h_full()
+                            })
                         },
                     )
                     .flex()
                     .flex_col()
-                    .rounded(match sheet {
-                        true => theme.radius,
-                        false => corners(theme.radius),
+                    .rounded(match (page, sheet) {
+                        (true, _) => Pixels::ZERO,
+                        (false, true) => theme.radius,
+                        (false, false) => corners(theme.radius),
                     })
-                    .border_1()
+                    .when(!page, |panel| panel.border_1())
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .when_else(sheet, |panel| panel.shadow_md(), |panel| panel.shadow_lg())
+                    .when_else(
+                        sheet,
+                        |panel| panel.shadow_md(),
+                        |panel| panel.when(!page, |panel| panel.shadow_lg()),
+                    )
                     .overflow_hidden()
                     .child(
                         div()
@@ -600,9 +651,9 @@ impl RenderOnce for Modal {
                         )
                     });
                 panel.style().refine(&overrides);
-                match sheet {
-                    // A sheet slides up the way a menu sheet does, and the
-                    // linger runs it back down as it leaves.
+                match sheet || page {
+                    // A sheet or a page slides up the way a menu sheet
+                    // does, and the linger runs it back down as it leaves.
                     true => Linger::new(
                         leaving,
                         panel.motion("modal-sheet-rise", Motion::Base, |element, delta| {
