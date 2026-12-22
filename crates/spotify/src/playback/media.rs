@@ -191,7 +191,7 @@ impl music::features::KeptWaveforms for DownloadedWaveforms {
             // The audio starts past the header the seek steps over, as in
             // playback's open.
             media.seek(SeekFrom::Start(0))?;
-            music::waveform::peaks(media, 600)
+            music::waveform::levels(media, 1800)
         })
         .await
         .context("cannot read the downloaded waveform")?

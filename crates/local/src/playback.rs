@@ -57,7 +57,7 @@ impl Waveforms for LocalWaveforms {
             return Ok(None);
         };
         tokio::task::spawn_blocking(move || {
-            let levels = decode::peaks(decode(&path)?, 600);
+            let levels = decode::levels(decode(&path)?, 1800);
             Ok((!levels.is_empty()).then_some(levels))
         })
         .await

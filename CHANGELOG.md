@@ -58,6 +58,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A waveform read out of a track shows where the song rises and falls,
+  instead of standing at full height all along.
 - Tapping behind an open sheet no longer reaches the mini player under it.
 
 - The swipe preview cover rounds its corners like the fullscreen cover.

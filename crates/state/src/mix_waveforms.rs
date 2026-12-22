@@ -23,8 +23,9 @@ use music::{Track, TrackId};
 
 use crate::{Io, Session, Shelf};
 
-/// How many peak levels a waveform is read at, however wide it is drawn.
-const BUCKETS: usize = 600;
+/// How many levels a waveform is read at, however wide it is drawn: enough
+/// that a beat stands in the few seconds a lane shows.
+const BUCKETS: usize = 1800;
 
 /// Waveforms for the tracks the mix editor has opened, by track id. A track
 /// read and found to have none is kept as such, so opening its pair again
@@ -135,7 +136,7 @@ impl MixWaveforms {
                         let Some((_, reader)) = vault.shelf("youtube").open_pinned(&listed) else {
                             return Ok(None);
                         };
-                        music::waveform::peaks(reader, BUCKETS)
+                        music::waveform::levels(reader, BUCKETS)
                     })
                     .await
                     .map_err(anyhow::Error::from)?

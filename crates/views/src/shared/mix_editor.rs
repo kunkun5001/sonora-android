@@ -47,6 +47,12 @@ const ARROWS_FOR: Duration = Duration::from_millis(2500);
 const NUDGE: f64 = 0.01;
 /// The preview's lead either side of the fade, in seconds.
 const LEAD: f64 = 3.;
+/// How much of a lane's height the quiet end of a track's own range keeps
+/// once its levels are spread over that range, and how much of the track
+/// counts as quieter than that end: the song page's waveform spreads the
+/// same way, for the same reason.
+const QUIET: f32 = 0.2;
+const QUIET_SHARE: f32 = 0.1;
 
 /// One lane's waveform as drawn: its levels, the track's length, and where
 /// in the track the preview span starts.
@@ -834,9 +840,11 @@ impl MixEditor {
             .into_any_element()
     }
 
-    /// The level a waveform holds at `seconds` into its track, or `None`
-    /// outside the track. A column a few seconds wide takes the loudest
-    /// level under it, so a beat is not skipped between columns.
+    /// The level a waveform holds over the span from `from` to `to` seconds
+    /// into its track, or `None` outside the track. A column a few seconds
+    /// wide carries the energy under it, never its loudest level: taking
+    /// the loudest would draw a mastered track's minimap at full height
+    /// however quiet most of each column is.
     fn level_at(levels: &[f32], duration: f64, from: f64, to: f64) -> Option<f32> {
         if levels.is_empty() || duration <= 0. || to <= 0. || from >= duration {
             return None;
@@ -844,7 +852,41 @@ impl MixEditor {
         let first = ((from.max(0.) / duration) * levels.len() as f64) as usize;
         let last = (((to.min(duration) / duration) * levels.len() as f64).ceil() as usize)
             .clamp(first + 1, levels.len());
-        levels[first..last].iter().copied().reduce(f32::max)
+        let under = &levels[first..last];
+        let squares = under
+            .iter()
+            .map(|level| f64::from(*level) * f64::from(*level))
+            .sum::<f64>();
+        Some((squares / under.len() as f64).sqrt() as f32)
+    }
+
+    /// The range a track's levels are spread over when drawn: from the
+    /// level its quietest tenth stays under up to its loudest. A mastered
+    /// track sits loud all along, so drawn against full scale alone its
+    /// waveform is one slab at full height; spread over its own range it
+    /// shows where the track rises and falls.
+    fn range(levels: &[f32]) -> (f32, f32) {
+        let mut sorted = levels.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let low = sorted
+            .get((sorted.len() as f32 * QUIET_SHARE) as usize)
+            .copied()
+            .unwrap_or_default();
+        (low, sorted.last().copied().unwrap_or_default())
+    }
+
+    /// How tall `level` draws within a track whose levels span `low` to
+    /// `high`, as a share of the lane: the range itself fills what is above
+    /// [`QUIET`], and anything quieter shrinks from there towards nothing,
+    /// so silence still reads as silence.
+    fn spread(level: f32, (low, high): (f32, f32)) -> f32 {
+        if high <= low {
+            return level;
+        }
+        match level < low {
+            true => QUIET * level / low,
+            false => QUIET + (1. - QUIET) * (level - low) / (high - low),
+        }
     }
 
     /// One whole track as a minimap, standing in for its track row while
@@ -983,7 +1025,7 @@ impl MixEditor {
                         let height = bounds.size.height;
                         window.paint_quad(fill(bounds, band));
                         if let (Some(levels), Some(duration)) = (&levels, duration) {
-                            let loudest = levels.iter().copied().fold(0f32, f32::max).max(0.2);
+                            let range = Self::range(levels);
                             let columns = (f32::from(width) / 3.).max(1.) as usize;
                             for column in 0..columns {
                                 let from = duration * column as f64 / columns as f64;
@@ -991,7 +1033,7 @@ impl MixEditor {
                                 let Some(level) = Self::level_at(levels, duration, from, to) else {
                                     continue;
                                 };
-                                let tall = height * (level / loudest).clamp(0.04, 1.);
+                                let tall = height * Self::spread(level, range).clamp(0.04, 1.);
                                 window.paint_quad(fill(
                                     gpui::Bounds::new(
                                         point(
@@ -1230,7 +1272,7 @@ impl MixEditor {
                             let Some((levels, duration, starts)) = &lanes_wave[side] else {
                                 continue;
                             };
-                            let loudest = levels.iter().copied().fold(0f32, f32::max).max(0.2);
+                            let range = Self::range(levels);
                             let columns = (f32::from(width) / 3.).max(1.) as usize;
                             for column in 0..columns {
                                 let from = starts + span * column as f64 / columns as f64;
@@ -1239,7 +1281,7 @@ impl MixEditor {
                                 else {
                                     continue;
                                 };
-                                let tall = lane_h * (level / loudest).clamp(0.04, 1.);
+                                let tall = lane_h * Self::spread(level, range).clamp(0.04, 1.);
                                 let at = column as f32 / columns as f32;
                                 let color = match (fade_from..=fade_to).contains(&at) {
                                     true => bars_fade,
