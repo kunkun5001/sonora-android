@@ -1637,19 +1637,26 @@ impl RenderOnce for Menu {
         };
 
         let sheet_dismiss = dismiss.clone();
+        let shield_dismiss = dismiss.clone();
         let mut menu = base
             .absolute()
             .flex()
             .flex_col()
             .when_some(dismiss, |this, dismiss| {
                 let blocked = move |position: Point<Pixels>| {
-                    let reachable = !shielded || position.y < chrome;
+                    // A shielded menu or a sheet is dismissed by its own
+                    // shield's click below, never on the press: closing on
+                    // the press would hand the release to whatever stands
+                    // behind it, and a tap meant to put the sheet away
+                    // would land on the mini player under it.
+                    if sheet || (shielded && position.y >= chrome) {
+                        return true;
+                    }
                     panel.contains(position, PANEL_SLACK)
                         || dismiss_guards.iter().any(|guard| guard.contains(position))
-                        || reachable
-                            && trigger
-                                .as_ref()
-                                .is_some_and(|trigger| trigger.contains(position, Pixels::ZERO))
+                        || trigger
+                            .as_ref()
+                            .is_some_and(|trigger| trigger.contains(position, Pixels::ZERO))
                 };
                 this.on_mouse_down_out(move |event, window, cx| {
                     if !blocked(event.position) {
@@ -1657,13 +1664,20 @@ impl RenderOnce for Menu {
                     }
                 })
             })
-            .when(shielded, |this| {
+            .when(shielded && !sheet, |this| {
                 let viewport = window.viewport_size();
                 this.child(
                     anchored().position(point(Pixels::ZERO, chrome)).child(
                         Shield::new("menu-shield")
                             .w(viewport.width)
-                            .h(viewport.height - chrome),
+                            .h(viewport.height - chrome)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(dismiss) = shield_dismiss.as_ref() {
+                                    dismiss(&(), window, cx);
+                                }
+                            }),
                     ),
                 )
             })
@@ -1679,7 +1693,10 @@ impl RenderOnce for Menu {
                                     .w(viewport.width)
                                     .h(viewport.height)
                                     .bg(theme.overlay)
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(dismiss) = sheet_dismiss.as_ref() {
                                             dismiss(&(), window, cx);

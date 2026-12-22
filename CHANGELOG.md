@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Crossfade every track into the next, from a switch and a length in playback settings.
 - A playlist pair with a saved mix transition joins by its own fade, curve, offsets and levels.
-- Edit how each playlist track joins the next, with presets and a preview.
+- Edit how each playlist track joins the next, with presets and a looping preview.
 - While tracks fade into each other, the player already shows the next one.
 
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
@@ -55,6 +55,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Portrait library pages switch by chips along the top, not over the tabs.
 
 ### Fixed
+
+- Tapping behind an open sheet no longer reaches the mini player under it.
 
 - The swipe preview cover rounds its corners like the fullscreen cover.
 - The background image survives a restart, and removing it deletes its copy.

@@ -1,14 +1,17 @@
 //! The playlist page's mix editor: the Mix toggle over the track list, the
 //! chip between each pair of neighbours while it is on, and the sheet a
-//! chip opens. A pair's join is saved the moment it is shaped, and the
-//! sheet previews it through `Playback`, which puts back whatever it was
-//! playing when the preview ends.
+//! chip opens. A pair's join is saved the moment it is shaped. The sheet
+//! previews the join on a loop from the moment it opens, the way
+//! Spotify's editor does, restarting shortly after a control settles;
+//! `Playback` puts back whatever it was playing when the preview ends.
+
+use std::time::Duration;
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, MouseUpEvent, Render, SharedString, WeakEntity, Window, div,
-    svg,
+    AnyElement, App, Context, Entity, MouseUpEvent, PathBuilder, Render, SharedString, Task,
+    WeakEntity, Window, canvas, div, fill, point, px, svg,
 };
 use i18n::t;
 use music::{Track, TransitionCurve};
@@ -20,6 +23,13 @@ use ui::{
     ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState, Switch,
     TabBar, Text,
 };
+
+/// How long a control has to rest before the looping preview starts over
+/// with the values as they now stand.
+const PREVIEW_RESTART: Duration = Duration::from_millis(600);
+/// How tall the preview timeline stands, its two lanes and the room
+/// between them.
+const TIMELINE_HEIGHT: gpui::Pixels = px(96.);
 
 /// One slider of the sheet, over the field of the pair it shapes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +151,11 @@ pub(crate) struct MixEditor {
     enabled: bool,
     pairs: MixPairs,
     editing: Option<Editing>,
+    /// Whether the sheet's preview loops on its own, from opening until
+    /// it is stopped or the sheet closes.
+    auto_preview: bool,
+    /// The wait for a control to rest before the preview restarts.
+    restart: Option<Task<()>>,
     sliders: [ScrubberState; 5],
     focus: ModalFocus,
     me: WeakEntity<Self>,
@@ -152,8 +167,21 @@ impl MixEditor {
         playback: Entity<Playback>,
         cx: &mut Context<Self>,
     ) -> Self {
-        // the preview button follows the preview, which can end on its own
-        cx.observe(&playback, |_, _, cx| cx.notify()).detach();
+        // the preview button follows the preview, which can end on its own,
+        // and the timeline's playhead follows its position
+        cx.observe(&playback, |this, _, cx| {
+            if this.editing.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
+        let ticks = playback.read(cx).ticks().clone();
+        cx.observe(&ticks, |this, _, cx| {
+            if this.editing.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             detail,
             playback,
@@ -161,6 +189,8 @@ impl MixEditor {
             enabled: false,
             pairs: MixPairs::new(),
             editing: None,
+            auto_preview: false,
+            restart: None,
             sliders: Field::ALL.map(|field| ScrubberState::new(field.id())),
             focus: ModalFocus::new(cx),
             me: cx.entity().downgrade(),
@@ -181,6 +211,8 @@ impl MixEditor {
         if key != self.key {
             self.key = key;
             self.editing = None;
+            self.auto_preview = false;
+            self.restart = None;
             self.playback
                 .update(cx, |playback, cx| playback.stop_mix_preview(cx));
             self.reload(cx);
@@ -197,6 +229,8 @@ impl MixEditor {
                     .is_some_and(|id| id.to_string() == editing.to_id);
             if !stands {
                 self.editing = None;
+                self.auto_preview = false;
+                self.restart = None;
                 self.playback
                     .update(cx, |playback, cx| playback.stop_mix_preview(cx));
             }
@@ -243,6 +277,8 @@ impl MixEditor {
         }
         if !self.enabled {
             self.editing = None;
+            self.auto_preview = false;
+            self.restart = None;
             self.playback
                 .update(cx, |playback, cx| playback.stop_mix_preview(cx));
         }
@@ -360,11 +396,17 @@ impl MixEditor {
             value: saved.unwrap_or_default(),
             saved: saved.is_some(),
         });
+        // The preview starts with the sheet and loops until it closes,
+        // so shaping the join is heard as it is shaped.
+        self.auto_preview = true;
+        self.preview(cx);
         cx.notify();
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.auto_preview = false;
+        self.restart = None;
         self.playback
             .update(cx, |playback, cx| playback.stop_mix_preview(cx));
         self.focus.release(window, cx);
@@ -438,7 +480,7 @@ impl MixEditor {
             .unwrap_or_default();
         let origin = Origin::playlist(id).named(name);
         let answered = self.playback.update(cx, |playback, cx| {
-            playback.preview_mix(first, second, origin, &value, cx)
+            playback.preview_mix(first, second, origin, &value, true, cx)
         });
         if let Err(refusal) = answered {
             log::warn!("mix: preview refused: {}", refusal.key());
@@ -447,9 +489,31 @@ impl MixEditor {
     }
 
     fn stop_preview(&mut self, cx: &mut Context<Self>) {
+        self.auto_preview = false;
+        self.restart = None;
         self.playback
             .update(cx, |playback, cx| playback.stop_mix_preview(cx));
         cx.notify();
+    }
+
+    /// Starts the looping preview over once a control has rested, so a
+    /// slider let go or a preset picked is heard with its new values
+    /// shortly after, without a press. Nothing restarts once the preview
+    /// was stopped by hand.
+    fn schedule_preview_restart(&mut self, cx: &mut Context<Self>) {
+        if !self.auto_preview || self.editing.is_none() {
+            return;
+        }
+        self.restart = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_RESTART).await;
+            this.update(cx, |this, cx| {
+                this.restart = None;
+                if this.auto_preview && this.editing.is_some() {
+                    this.preview(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// The two tracks the open pair joins, cover and name either side of
@@ -501,6 +565,110 @@ impl MixEditor {
             .into_any_element()
     }
 
+    /// The preview's span as two lanes, the outgoing track over the
+    /// incoming one, each lane's line following the level its side holds
+    /// through the fade, with the fade shaded and a playhead where the
+    /// looping preview stands. No waveform: neither provider hands one
+    /// over for a pair, so the lanes show the envelope alone.
+    fn timeline(&self, value: &MixTransition, cx: &App) -> AnyElement {
+        let theme = *cx.theme();
+        let progress = self.playback.read(cx).mix_preview_progress();
+        let plan = value.plan();
+        let lead = Duration::from_secs(3);
+        let total = lead + plan.fade + lead;
+        let share =
+            |at: Duration| (at.as_secs_f32() / total.as_secs_f32().max(f32::EPSILON)).clamp(0., 1.);
+        let fade_from = share(lead);
+        let fade_to = share(lead + plan.fade);
+        let playhead = progress.map(|progress| share(progress.elapsed));
+        let curve = value.curve;
+        let lane = theme.muted_foreground.opacity(0.12);
+        let shade = theme.progress_bar.opacity(0.18);
+        let line = theme.progress_bar;
+        let head = theme.foreground;
+        div()
+            .id("mix-preview-timeline")
+            .role(Role::Group)
+            .aria_label(t!("mix-preview-timeline"))
+            .relative()
+            .w_full()
+            .h(TIMELINE_HEIGHT)
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |_, bounds, window, _| {
+                        let width = bounds.size.width;
+                        let height = bounds.size.height;
+                        let lane_h = height * 0.36;
+                        let lanes = [bounds.top() + height * 0.07, bounds.top() + height * 0.57];
+                        for top in lanes {
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(bounds.left(), top),
+                                    gpui::size(width, lane_h),
+                                ),
+                                lane,
+                            ));
+                        }
+                        // the fade's span, shaded across both lanes
+                        window.paint_quad(fill(
+                            gpui::Bounds::new(
+                                point(bounds.left() + width * fade_from, bounds.top()),
+                                gpui::size(width * (fade_to - fade_from).max(0.), height),
+                            ),
+                            shade,
+                        ));
+                        // each side's level through the span: held, traded
+                        // over the fade by the curve, then held again
+                        for (side, top) in lanes.into_iter().enumerate() {
+                            let points: Vec<_> = (0..=48)
+                                .map(|step| {
+                                    let at = step as f32 / 48.;
+                                    let t = if fade_to > fade_from {
+                                        ((at - fade_from) / (fade_to - fade_from)).clamp(0., 1.)
+                                    } else if at < fade_from {
+                                        0.
+                                    } else {
+                                        1.
+                                    };
+                                    let (outgoing, incoming) = curve.gains(t);
+                                    let gain = match side {
+                                        0 => outgoing,
+                                        _ => incoming,
+                                    };
+                                    point(
+                                        bounds.left() + width * at,
+                                        top + lane_h * (1. - gain.clamp(0., 1.)),
+                                    )
+                                })
+                                .collect();
+                            let mut path = PathBuilder::stroke(px(2.));
+                            path.add_polygon(&points, false);
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, line);
+                            }
+                        }
+                        if let Some(at) = playhead {
+                            window.paint_quad(fill(
+                                gpui::Bounds::new(
+                                    point(bounds.left() + width * at, bounds.top()),
+                                    gpui::size(px(2.), height),
+                                ),
+                                head,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
     fn slider(&self, field: Field, value: &MixTransition, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let label = field.label(value);
@@ -548,9 +716,10 @@ impl MixEditor {
                                     cx.notify();
                                 }
                             }))
-                            .on_release(
-                                cx.listener(move |this, _: &MouseUpEvent, _, cx| this.save(cx)),
-                            ),
+                            .on_release(cx.listener(move |this, _: &MouseUpEvent, _, cx| {
+                                this.save(cx);
+                                this.schedule_preview_restart(cx);
+                            })),
                     ),
             )
             .into_any_element()
@@ -584,6 +753,7 @@ impl Render for MixEditor {
                 if let (Some(index), Some(editing)) = (picked, &mut this.editing) {
                     editing.value = MIX_PRESETS[*index].transition;
                     this.save(cx);
+                    this.schedule_preview_restart(cx);
                 }
             }),
         )
@@ -602,6 +772,7 @@ impl Render for MixEditor {
                 if let Some(editing) = &mut this.editing {
                     editing.value.curve = *picked;
                     this.save(cx);
+                    this.schedule_preview_restart(cx);
                 }
             }),
         )
@@ -617,6 +788,16 @@ impl Render for MixEditor {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.timeline(&value, cx))
+            .child(
+                div()
+                    .text_size(theme.text(Text::Small))
+                    .text_color(theme.muted_foreground)
+                    .child(match previewing {
+                        true => t!("mix-preview-looping"),
+                        false => t!("mix-preview"),
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -631,7 +812,10 @@ impl Render for MixEditor {
                                 false => t!("mix-preview"),
                             })
                             .disabled(refusal.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.preview(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.auto_preview = true;
+                                this.preview(cx);
+                            })),
                     )
                     .when(previewing, |row| {
                         row.child(

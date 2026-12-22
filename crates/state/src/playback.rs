@@ -247,9 +247,30 @@ struct SavedPlayback {
 struct MixPreview {
     saved: SavedPlayback,
     from: TrackId,
+    from_track: Track,
     to: Track,
+    origin: Origin,
+    transition: MixTransition,
     plan: Transition,
+    /// Where in the outgoing track the preview starts, three seconds
+    /// before its fade.
+    start_at: Duration,
     stop_at: Duration,
+    /// Whether the preview starts itself over at its end, the way the
+    /// editor loops it while it stands open, instead of handing playback
+    /// back.
+    looping: bool,
+}
+
+/// Where a sounding mix preview stands in its own span: three seconds of
+/// the outgoing track, the fade, then three seconds of the incoming one.
+/// The editor draws its timeline and playhead from this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixPreviewProgress {
+    pub elapsed: Duration,
+    pub total: Duration,
+    pub fade_start: Duration,
+    pub fade: Duration,
 }
 
 /// A mixed join sounding now, shown ahead of the queue: the player already
@@ -3039,6 +3060,52 @@ impl Playback {
         self.mix_preview.is_some()
     }
 
+    /// Where the sounding preview stands in its span, or `None` while
+    /// none sounds. The outgoing side counts from where the preview
+    /// started in it; the incoming side from three seconds in, where its
+    /// fade began.
+    pub fn mix_preview_progress(&self) -> Option<MixPreviewProgress> {
+        let preview = self.mix_preview.as_ref()?;
+        let lead = Duration::from_secs(3);
+        let total = lead + preview.plan.fade + lead;
+        let current = self.track.as_ref().and_then(|track| track.id.as_ref());
+        let elapsed = if current == Some(&preview.from) {
+            self.live_position().saturating_sub(preview.start_at)
+        } else if current == preview.to.id.as_ref() {
+            lead + self
+                .live_position()
+                .saturating_sub(preview.plan.start_offset)
+        } else {
+            Duration::ZERO
+        };
+        Some(MixPreviewProgress {
+            elapsed: elapsed.min(total),
+            total,
+            fade_start: lead,
+            fade: preview.plan.fade,
+        })
+    }
+
+    /// Starts a looping preview over with the values it already holds,
+    /// against the same saved playback. Answers whether it did, so a
+    /// preview that no longer can sound hands playback back instead.
+    fn restart_mix_preview(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(preview) = &self.mix_preview else {
+            return false;
+        };
+        if !preview.looping {
+            return false;
+        }
+        let (from, to, origin, transition) = (
+            preview.from_track.clone(),
+            preview.to.clone(),
+            preview.origin.clone(),
+            preview.transition,
+        );
+        self.preview_mix(from, to, origin, &transition, true, cx)
+            .is_ok()
+    }
+
     /// Why the pair cannot be previewed here, or `None` when it can. The
     /// editor asks before it offers the button, so a refusal is shown rather
     /// than pressed into.
@@ -3087,6 +3154,7 @@ impl Playback {
         to: Track,
         origin: Origin,
         transition: &MixTransition,
+        looping: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), MixPreviewRefusal> {
         if let Some(refusal) = self.mix_preview_refusal(&from, &to, cx) {
@@ -3126,9 +3194,14 @@ impl Playback {
         self.mix_preview = Some(MixPreview {
             saved,
             from: from_id,
+            from_track: from.clone(),
             to: to.clone(),
+            origin: origin.clone(),
+            transition: *transition,
             plan,
+            start_at: at,
             stop_at: plan.start_offset + plan.fade + Duration::from_secs(3),
+            looping,
         });
         let started = self.queue.update(cx, |queue, cx| {
             queue.start(vec![from, to], 0, Some(origin), cx)
@@ -5299,7 +5372,9 @@ impl Playback {
                         == preview.to.id.as_ref()
                     && at >= preview.stop_at
                 {
-                    self.stop_mix_preview(cx);
+                    if !self.restart_mix_preview(cx) {
+                        self.stop_mix_preview(cx);
+                    }
                     return;
                 }
                 // a report that only moves the clock reaches the observers of `ticks` alone
@@ -5373,7 +5448,9 @@ impl Playback {
                 if let Some(preview) = &self.mix_preview
                     && ended.as_ref().and_then(|track| track.id.as_ref()) == preview.to.id.as_ref()
                 {
-                    self.stop_mix_preview(cx);
+                    if !self.restart_mix_preview(cx) {
+                        self.stop_mix_preview(cx);
+                    }
                     return;
                 }
                 if self.mix_preview.is_none() {
