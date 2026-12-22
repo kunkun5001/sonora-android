@@ -9,7 +9,12 @@
 //! it, the waveform following the finger, with arrows for a 10ms step and
 //! a minimap of each whole track standing in for the track rows while a
 //! lane was just touched. The fade's length is the slider's alone. Where
-//! no waveform could be read the lanes show the envelope alone.
+//! no waveform could be read the lanes show the envelope alone. Below the
+//! lanes the screen is laid out the way Spotify's editor lays it out: a
+//! preset row, then one row per category — volume, equalizer, filter,
+//! effects, looping, beat matching — each opening under its row. Only
+//! volume is real so far; the rest stand as rows that say they are not
+//! built yet, rather than controls that pretend to shape the sound.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,7 +25,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Task,
-    TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, fill, point, px, relative,
+    TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, fill, point, px, relative, svg,
 };
 use i18n::t;
 use music::{Track, TransitionCurve};
@@ -29,8 +34,8 @@ use state::{
     Origin, Playback, Shelf, Sonora, mix_scope,
 };
 use ui::{
-    ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState, Switch,
-    TabBar, Text,
+    ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState,
+    Separator, Switch, TabBar, Text,
 };
 
 /// How long a control has to rest before the looping preview starts over
@@ -85,6 +90,64 @@ impl DragKind {
         match self {
             DragKind::EndTrim => value.end_trim = stepped.clamp(0., limit),
             DragKind::StartOffset => value.start_offset = stepped.clamp(0., limit),
+        }
+    }
+}
+
+/// One category row under the preset row, in the order Spotify's editor
+/// stands them. Volume is the one that shapes the join today — the fade,
+/// the edges, the levels and the curve. The rest are the shape of what
+/// comes later: their rows open to say so, and nothing in them pretends
+/// to change the sound. Beat matching cannot be built on what the
+/// providers hand over at all, since neither BPM nor key comes with a
+/// track, and its row says that instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    Volume,
+    Equalizer,
+    Filter,
+    Effects,
+    Looping,
+    BeatMatching,
+}
+
+impl Category {
+    const ALL: [Category; 6] = [
+        Category::Volume,
+        Category::Equalizer,
+        Category::Filter,
+        Category::Effects,
+        Category::Looping,
+        Category::BeatMatching,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Category::Volume => "mix-category-volume",
+            Category::Equalizer => "mix-category-equalizer",
+            Category::Filter => "mix-category-filter",
+            Category::Effects => "mix-category-effects",
+            Category::Looping => "mix-category-looping",
+            Category::BeatMatching => "mix-category-beat-matching",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        self.id()
+    }
+
+    /// The colour of the bar at the row's head, from the theme the way
+    /// Spotify's editor colours each category its own: volume the level
+    /// curve's colour, the rest spread over the theme's status colours,
+    /// and beat matching muted, since it is the one that cannot be had.
+    fn accent(self, theme: &ui::Theme) -> gpui::Hsla {
+        match self {
+            Category::Volume => theme.progress_bar,
+            Category::Equalizer => theme.status_warning,
+            Category::Filter => theme.status_info,
+            Category::Effects => theme.primary,
+            Category::Looping => theme.status_success,
+            Category::BeatMatching => theme.muted_foreground,
         }
     }
 }
@@ -287,6 +350,9 @@ pub(crate) struct MixEditor {
     /// scrubber claims its own.
     touch_claimed: Rc<Cell<bool>>,
     sliders: [ScrubberState; 5],
+    /// The category row standing open under the preset row, if any. The
+    /// screen opens on volume, the one category that shapes the join.
+    expanded: Option<Category>,
     focus: ModalFocus,
     me: WeakEntity<Self>,
 }
@@ -341,6 +407,7 @@ impl MixEditor {
             ],
             touch_claimed: Rc::new(Cell::new(false)),
             sliders: Field::ALL.map(|field| ScrubberState::new(field.id())),
+            expanded: Some(Category::Volume),
             focus: ModalFocus::new(cx),
             me: cx.entity().downgrade(),
         }
@@ -528,6 +595,7 @@ impl MixEditor {
         let pair = [first.clone(), second.clone()];
         self.focus.take_own(window, cx);
         self.forget_drag();
+        self.expanded = Some(Category::Volume);
         // The pair's waveforms are read alongside the preview starting, so
         // the lanes fill in as each one lands.
         let provider = self.key.as_ref().map(|(_, provider, _)| provider.clone());
@@ -895,6 +963,18 @@ impl MixEditor {
                             .child(track.artists.to_string()),
                     ),
             )
+            // the track's length stands at the row's far end, where
+            // Spotify's editor stands it beside the BPM and key Sonora
+            // cannot be handed
+            .when(!track.duration.is_zero(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(theme.text(Text::Small))
+                        .text_color(theme.muted_foreground)
+                        .child(ui::clock(track.duration)),
+                )
+            })
             .into_any_element()
     }
 
@@ -1416,6 +1496,139 @@ impl MixEditor {
             .into_any_element()
     }
 
+    /// One category row and whatever stands open under it, the way
+    /// Spotify's editor stands its categories: the category's name at
+    /// the head of the row behind its colour, what it currently holds at
+    /// the far end, and a chevron for opening it. Volume holds the
+    /// pair's real controls; a category not built yet holds a plain
+    /// word saying so, and beat matching says why it cannot be had.
+    fn category(
+        &self,
+        category: Category,
+        value: &MixTransition,
+        first: &Track,
+        second: &Track,
+        curves: Option<TabBar>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = *cx.theme();
+        let open = self.expanded == Some(category);
+        let name = i18n::lookup(category.key(), None);
+        // what the category currently holds, at the row's far end: the
+        // fade's preset or custom for volume, and for the rest that
+        // nothing is built there yet
+        let holds = match category {
+            Category::Volume => match value.preset() {
+                Some(preset) => i18n::lookup(preset.key, None),
+                None => t!("mix-chip-custom"),
+            },
+            _ => t!("mix-category-coming"),
+        };
+        let body = match (category, open) {
+            (Category::Volume, true) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(Field::ALL.map(|field| {
+                        // an edge slider runs the whole of its own track
+                        let limit = match field {
+                            Field::EndTrim => edge_limit(first, value.end_trim),
+                            Field::StartOffset => edge_limit(second, value.start_offset),
+                            _ => 0.,
+                        };
+                        self.slider(field, value, limit, cx)
+                    }))
+                    .when_some(curves, |column, curves| {
+                        column.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(Label::new(t!("mix-curve")).spoken("mix-curve-label"))
+                                .child(div().flex().child(curves)),
+                        )
+                    })
+                    .into_any_element(),
+            ),
+            (Category::BeatMatching, true) => Some(
+                div()
+                    .text_size(theme.text(Text::Small))
+                    .text_color(theme.muted_foreground)
+                    .child(t!("mix-beat-detail"))
+                    .into_any_element(),
+            ),
+            (_, true) => Some(
+                div()
+                    .text_size(theme.text(Text::Small))
+                    .text_color(theme.muted_foreground)
+                    .child(t!("mix-category-coming-detail"))
+                    .into_any_element(),
+            ),
+            (_, false) => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .id(category.id())
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .aria_expanded(open)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(3.))
+                            .h(theme.text(Text::Body))
+                            .rounded_full()
+                            .bg(category.accent(&theme)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(category != Category::Volume, |name| {
+                                name.text_color(theme.muted_foreground)
+                            })
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(theme.text(Text::Small))
+                            .text_color(theme.muted_foreground)
+                            .child(holds),
+                    )
+                    .child(
+                        svg()
+                            .path(icons::path(match open {
+                                true => "icons/chevron-up.svg",
+                                false => "icons/chevron-down.svg",
+                            }))
+                            .size(theme.text(Text::Body))
+                            .flex_none()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.expanded = match this.expanded == Some(category) {
+                            true => None,
+                            false => Some(category),
+                        };
+                        cx.notify();
+                    })),
+            )
+            .when_some(body, |column, body| column.child(body))
+            .into_any_element()
+    }
+
     fn slider(
         &self,
         field: Field,
@@ -1500,26 +1713,34 @@ impl Render for MixEditor {
         let (first, second) = (first.clone(), second.clone());
         let theme = *cx.theme();
 
+        // The preset row stands the way Spotify's editor stands it:
+        // custom first, lit while the fade is the listener's own shape,
+        // then the presets sideways. Picking one shapes the fade and
+        // curve alone; where either track starts or stops stays where
+        // it was put, and picking custom changes nothing at all.
         let chosen_preset = MIX_PRESETS
             .iter()
-            .position(|preset| preset.transition == value);
+            .position(|preset| Some(*preset) == value.preset());
         let presets = TabBar::segmented(
             "mix-presets",
-            MIX_PRESETS
-                .iter()
-                .enumerate()
-                .map(|(index, preset)| (Some(index), i18n::lookup(preset.key, None))),
+            std::iter::once((None, t!("mix-chip-custom"))).chain(
+                MIX_PRESETS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, preset)| (Some(index), i18n::lookup(preset.key, None))),
+            ),
             chosen_preset,
             cx.listener(|this, picked: &Option<usize>, _, cx| {
                 if let (Some(index), Some(editing)) = (picked, &mut this.editing) {
-                    editing.value = MIX_PRESETS[*index].transition;
+                    editing.value.apply_preset(MIX_PRESETS[*index]);
                     this.save(cx);
                     this.schedule_preview_restart(cx);
                 }
             }),
         )
         .name(t!("mix-preset"))
-        .max_w_full();
+        .max_w_full()
+        .reveal(Some(chosen_preset.map_or(0, |index| index + 1)));
 
         let curves = TabBar::segmented(
             "mix-curve",
@@ -1647,33 +1868,33 @@ impl Render for MixEditor {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(Label::new(t!("mix-preset")).spoken("mix-preset-label"))
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(Separator::horizontal().flex_1())
+                            .child(
+                                div()
+                                    .text_size(theme.text(Text::Small))
+                                    .text_color(theme.muted_foreground)
+                                    .child(t!("mix-preset")),
+                            )
+                            .child(Separator::horizontal().flex_1()),
+                    )
                     .child(div().flex().child(presets)),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .children(Field::ALL.map(|field| {
-                        // an edge slider runs the whole of its own track
-                        let limit = match field {
-                            Field::EndTrim => edge_limit(&first, value.end_trim),
-                            Field::StartOffset => edge_limit(&second, value.start_offset),
-                            _ => 0.,
-                        };
-                        self.slider(field, &value, limit, cx)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(Label::new(t!("mix-curve")).spoken("mix-curve-label"))
-                    .child(div().flex().child(curves)),
-            )
+            .child(div().flex().flex_col().children({
+                let mut curves = Some(curves);
+                Category::ALL.map(|category| {
+                    let curves = match category {
+                        Category::Volume => curves.take(),
+                        _ => None,
+                    };
+                    self.category(category, &value, &first, &second, curves, cx)
+                })
+            }))
             .child(
                 div()
                     .text_size(theme.text(Text::Small))

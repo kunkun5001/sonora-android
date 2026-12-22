@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The mix editor stands its presets and categories the way Spotify's does.
 - Editing a mix transition opens its own screen instead of a sheet.
 - A mix transition's start and end may stand anywhere in their tracks.
 - In portrait, scrolling down folds the title bar, bottom tabs and library
@@ -59,6 +60,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Picking a mix preset no longer moves either track's start or end back.
 - Closing the mix transition editor always stops its looping preview and
   hands playback back, instead of leaving it sounding with no way to stop it.
 - A waveform read out of a track shows where the song rises and falls,

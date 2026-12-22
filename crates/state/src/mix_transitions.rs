@@ -89,70 +89,60 @@ impl MixTransition {
 /// A playlist's pairs, by the text form of the two track ids they join.
 pub type MixPairs = HashMap<(String, String), MixTransition>;
 
-/// A named join the editor offers ready-made. A pair whose saved values are
-/// exactly a preset's shows the preset's name on its chip; anything else the
-/// listener shaped by hand reads as custom.
+/// A named fade the editor offers ready-made. A preset shapes the fade's
+/// length and curve alone: where either track starts or stops, and how
+/// loud each side stands, are the listener's own and a preset never moves
+/// them back to a track's head or tail, the way Spotify's editor keeps
+/// the edges where they were put. A pair whose fade and curve are exactly
+/// a preset's shows the preset's name on its chip, wherever its edges
+/// stand; anything else reads as custom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixPreset {
     /// The Fluent key of the preset's name.
     pub key: &'static str,
-    pub transition: MixTransition,
+    pub fade_seconds: f64,
+    pub curve: TransitionCurve,
 }
 
 /// The presets the editor offers, gentlest first.
 pub const MIX_PRESETS: [MixPreset; 4] = [
     MixPreset {
         key: "mix-preset-smooth",
-        transition: MixTransition {
-            fade_seconds: 5.0,
-            curve: TransitionCurve::EqualPower,
-            start_offset: 0.0,
-            end_trim: 0.0,
-            from_gain_db: 0.0,
-            to_gain_db: 0.0,
-        },
+        fade_seconds: 5.0,
+        curve: TransitionCurve::EqualPower,
     },
     MixPreset {
         key: "mix-preset-long",
-        transition: MixTransition {
-            fade_seconds: 10.0,
-            curve: TransitionCurve::EqualPower,
-            start_offset: 0.0,
-            end_trim: 0.0,
-            from_gain_db: 0.0,
-            to_gain_db: 0.0,
-        },
+        fade_seconds: 10.0,
+        curve: TransitionCurve::EqualPower,
     },
     MixPreset {
         key: "mix-preset-quick",
-        transition: MixTransition {
-            fade_seconds: 2.0,
-            curve: TransitionCurve::Linear,
-            start_offset: 0.0,
-            end_trim: 0.0,
-            from_gain_db: 0.0,
-            to_gain_db: 0.0,
-        },
+        fade_seconds: 2.0,
+        curve: TransitionCurve::Linear,
     },
     MixPreset {
         key: "mix-preset-cut",
-        transition: MixTransition {
-            fade_seconds: 0.5,
-            curve: TransitionCurve::Steep,
-            start_offset: 0.0,
-            end_trim: 0.0,
-            from_gain_db: 0.0,
-            to_gain_db: 0.0,
-        },
+        fade_seconds: 0.5,
+        curve: TransitionCurve::Steep,
     },
 ];
 
 impl MixTransition {
-    /// The preset these values are exactly, if one matches.
+    /// Takes a preset's fade and curve, leaving both edges and both
+    /// levels exactly where they stand.
+    pub fn apply_preset(&mut self, preset: MixPreset) {
+        self.fade_seconds = preset.fade_seconds;
+        self.curve = preset.curve;
+    }
+
+    /// The preset whose fade and curve these values are exactly, if one
+    /// matches. The edges and levels do not count: a pair shaped to start
+    /// a minute in is still the preset it fades by.
     pub fn preset(&self) -> Option<MixPreset> {
         MIX_PRESETS
             .into_iter()
-            .find(|preset| preset.transition == *self)
+            .find(|preset| preset.fade_seconds == self.fade_seconds && preset.curve == self.curve)
     }
 }
 
@@ -453,6 +443,30 @@ mod tests {
             ..MixTransition::default()
         };
         assert_eq!(tweaked.preset(), None);
+    }
+
+    #[test]
+    fn a_preset_moves_the_fade_alone_and_never_the_edges() {
+        // edges put a minute into each track stay put when a preset is
+        // picked, and the pair still reads as that preset
+        let mut transition = MixTransition {
+            start_offset: 65.0,
+            end_trim: 80.0,
+            from_gain_db: -3.0,
+            to_gain_db: 1.5,
+            ..MixTransition::default()
+        };
+        transition.apply_preset(MIX_PRESETS[3]);
+        assert_eq!(transition.fade_seconds, 0.5);
+        assert_eq!(transition.curve, TransitionCurve::Steep);
+        assert_eq!(transition.start_offset, 65.0);
+        assert_eq!(transition.end_trim, 80.0);
+        assert_eq!(transition.from_gain_db, -3.0);
+        assert_eq!(transition.to_gain_db, 1.5);
+        assert_eq!(
+            transition.preset().map(|preset| preset.key),
+            Some("mix-preset-cut")
+        );
     }
 
     #[test]
