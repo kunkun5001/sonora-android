@@ -186,9 +186,20 @@ class MainActivity : ComponentActivity() {
         // this one is destroyed; in that case the live application belongs to the new Activity
         // and must not be shut down from here.
         val previous = current?.get()
-        val shuttingDown = !isChangingConfigurations && previous === this
+        // Swiping Sonora out of recents destroys this Activity without finishing it.
+        // While a track is playing, the foreground media service (stopWithTask=false)
+        // keeps the process, so the native application must stay up with it: shutting
+        // it down here is what stopped the music. Reopening creates a new Activity
+        // whose nativeInit reuses the live application and adopts the new surface.
+        // An explicit finish (the two-press back exit) and a swipe while paused
+        // still tear everything down.
+        val keepPlaying = !isFinishing && !isChangingConfigurations &&
+            previous === this && SonoraMedia.shouldStayForeground()
+        val shuttingDown = !isChangingConfigurations && previous === this && !keepPlaying
         if (previous === this) current = null
-        if (shuttingDown) {
+        if (keepPlaying) {
+            nativeOnLifecycle(NativePhase.BACKGROUND.ordinal)
+        } else if (shuttingDown) {
             nativeOnLifecycle(NativePhase.DISCONNECTED.ordinal)
             nativeShutdown()
         }

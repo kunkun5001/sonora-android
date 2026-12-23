@@ -14,6 +14,22 @@ import android.os.IBinder
 class MediaPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /**
+     * The user swiped Sonora out of recents. The manifest's stopWithTask=false already
+     * keeps this service (and the process the audio lives in) alive; re-assert the
+     * foreground notification so the system keeps treating playback as ongoing.
+     * MainActivity.onDestroy likewise leaves the native application running while a
+     * track is playing.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (SonoraMedia.shouldStayForeground()) {
+            SonoraMedia.buildNotification()?.let {
+                startForeground(SonoraMedia.NOTIFICATION_ID, it)
+            }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onCreate() {
         super.onCreate()
         SonoraMedia.configure(this)

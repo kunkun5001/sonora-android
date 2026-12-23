@@ -60,6 +60,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- On Android, swiping Sonora out of recents no longer stops playback.
 - Picking a mix preset no longer moves either track's start or end back.
 - Closing the mix transition editor always stops its looping preview and
   hands playback back, instead of leaving it sounding with no way to stop it.

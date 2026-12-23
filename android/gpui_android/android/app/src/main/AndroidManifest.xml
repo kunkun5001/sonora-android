@@ -62,10 +62,13 @@
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density|uiMode|smallestScreenSize" />
 
-        <!-- Keeps the MediaStyle notification foreground while audio plays. -->
+        <!-- Keeps the MediaStyle notification foreground while audio plays.
+             stopWithTask=false: swiping Sonora out of recents must not stop
+             playback, the way Spotify keeps playing. -->
         <service
             android:name=".MediaPlaybackService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <!-- Keeps the process unfrozen while a browser sign-in redirect is pending. -->
