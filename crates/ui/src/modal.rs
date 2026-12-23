@@ -634,6 +634,13 @@ impl RenderOnce for Modal {
                                         .pt(room)
                                         .pb(tail)
                                         .overflow_y_scroll()
+                                        // A sideways drag over the body is not a
+                                        // scroll down it: without this gpui hands
+                                        // the horizontal delta to the one axis
+                                        // that scrolls, so swiping across empty
+                                        // room in the editor ran the page up and
+                                        // down.
+                                        .restrict_scroll_to_axis()
                                         .track_scroll(scroller.read(cx).scroll())
                                         .on_scroll({
                                             let gliding = scroller.clone();

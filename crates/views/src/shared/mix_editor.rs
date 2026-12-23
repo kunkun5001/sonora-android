@@ -18,7 +18,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::accesskit::Role;
 use gpui::prelude::*;
@@ -46,8 +46,13 @@ const PREVIEW_RESTART: Duration = Duration::from_millis(600);
 const TIMELINE_HEIGHT: gpui::Pixels = px(144.);
 /// How tall a whole track's minimap stands over or under the timeline.
 const MINIMAP_HEIGHT: gpui::Pixels = px(34.);
-/// How long the 10ms arrows stand after a lane was last touched.
-const ARROWS_FOR: Duration = Duration::from_millis(2500);
+/// How long the 10ms arrows stand after a lane was last touched. Long
+/// enough to aim at one, press it a few times and look at the result
+/// before they go.
+const ARROWS_FOR: Duration = Duration::from_millis(6000);
+/// How long after the screen closes a chip tap is still the closing tap
+/// landing through it, rather than a tap meant to open another pair.
+const REOPEN_GUARD: Duration = Duration::from_millis(400);
 /// One arrow press, in seconds.
 const NUDGE: f64 = 0.01;
 /// The preview's lead either side of the fade, in seconds.
@@ -376,6 +381,12 @@ pub(crate) struct MixEditor {
     /// Where each minimap was last drawn, outgoing first, for telling a
     /// drag on one from a page scroll.
     minimap_bounds: [Rc<Cell<Bounds<Pixels>>>; 2],
+    /// Where each 10ms arrow was last drawn, left first, so a press on
+    /// one steps the join instead of starting a lane drag under it.
+    arrow_bounds: [Rc<Cell<Bounds<Pixels>>>; 2],
+    /// When the screen last closed, so the closing tap cannot fall
+    /// through to a chip behind it and open another pair at once.
+    closed_at: Option<Instant>,
     /// Whether this timeline claimed the touch drag now in progress, as a
     /// scrubber claims its own.
     touch_claimed: Rc<Cell<bool>>,
@@ -435,6 +446,11 @@ impl MixEditor {
                 Rc::new(Cell::new(Bounds::default())),
                 Rc::new(Cell::new(Bounds::default())),
             ],
+            arrow_bounds: [
+                Rc::new(Cell::new(Bounds::default())),
+                Rc::new(Cell::new(Bounds::default())),
+            ],
+            closed_at: None,
             touch_claimed: Rc::new(Cell::new(false)),
             sliders: Field::ALL.map(|field| ScrubberState::new(field.id())),
             expanded: Some(Category::Volume),
@@ -610,6 +626,18 @@ impl MixEditor {
     }
 
     fn open(&mut self, from: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // One screen at a time, and never on the closing tap's tail: a
+        // press that put the screen away can land on the chip behind it
+        // in the same dispatch, and a second press while it stands would
+        // swap the pair under the listener without the screen ever
+        // having closed.
+        if self.editing.is_some()
+            || self
+                .closed_at
+                .is_some_and(|closed| closed.elapsed() < REOPEN_GUARD)
+        {
+            return;
+        }
         self.sync(cx);
         let tracks = self.detail.read(cx).tracks();
         let (Some(first), Some(second)) = (tracks.get(from), tracks.get(from + 1)) else {
@@ -657,6 +685,9 @@ impl MixEditor {
     /// standing in the list. The looping preview never outlives the
     /// screen, and playback returns to what it was doing before it.
     fn end_editing(&mut self, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.closed_at = Some(Instant::now());
+        }
         self.editing = None;
         self.auto_preview = false;
         self.restart = None;
@@ -801,6 +832,9 @@ impl MixEditor {
         self.dragging = None;
         self.touched = None;
         self.arrows = None;
+        for bounds in &self.arrow_bounds {
+            bounds.set(Bounds::default());
+        }
         self.touch_claimed.set(false);
     }
 
@@ -853,6 +887,22 @@ impl MixEditor {
     /// incoming lane right starts that track sooner, so less of its head
     /// is skipped.
     fn begin_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        // A press on a standing 10ms arrow is the arrow's, never a lane
+        // drag's: the timeline's own handlers see every press inside it,
+        // the arrows included, and a drag starting under the finger made
+        // the arrows near impossible to press cleanly.
+        if self.touched.is_some()
+            && self.arrow_bounds.iter().any(|bounds| {
+                let bounds = bounds.get();
+                bounds.size.width > px(0.)
+                    && position.x >= bounds.left() - px(6.)
+                    && position.x <= bounds.right() + px(6.)
+                    && position.y >= bounds.top() - px(6.)
+                    && position.y <= bounds.bottom() + px(6.)
+            })
+        {
+            return false;
+        }
         let Some(editing) = &self.editing else {
             return false;
         };
@@ -1326,33 +1376,62 @@ impl MixEditor {
                 DragKind::EndTrim => 0.25,
                 DragKind::StartOffset => 0.75,
             };
-            let arrow = |id: &'static str,
+            let arrow = |side: usize,
+                         id: &'static str,
                          icon: &'static str,
                          direction: f64,
                          name: SharedString| {
-                Button::new(id)
-                    .small()
-                    .outline()
-                    .icon(icon)
-                    .name(name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.nudge(kind, direction, cx)))
+                let bounds_cell = self.arrow_bounds[side].clone();
+                // Filled, field-tall and with a larger glyph, so the
+                // arrows read over the waveform instead of blending into
+                // it, and a finger or a laser lands on one without
+                // hunting. The wrapper records where it stands and
+                // occludes, so the press is the arrow's alone.
+                div()
+                    .relative()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                bounds_cell.set(bounds);
+                                bounds
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(
+                        Button::new(id)
+                            .large()
+                            .primary()
+                            .icon(icon)
+                            .icon_size(px(24.))
+                            .name(name)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.nudge(kind, direction, cx)),
+                            ),
+                    )
             };
             div()
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(relative(down))
-                .mt(px(-14.))
+                .mt(px(-18.))
                 .flex()
                 .justify_between()
                 .px_1()
                 .child(arrow(
+                    0,
                     "mix-nudge-left",
                     "icons/chevron-left.svg",
                     -1.,
                     t!("mix-nudge-left"),
                 ))
                 .child(arrow(
+                    1,
                     "mix-nudge-right",
                     "icons/chevron-right.svg",
                     1.,
@@ -1818,6 +1897,7 @@ impl Render for MixEditor {
             )
             .name(t!("mix-preset"))
             .max_w_full()
+            .restrict_to_axis()
             .reveal(Some(chosen.place()));
 
         let curves = TabBar::segmented(
@@ -1837,7 +1917,8 @@ impl Render for MixEditor {
             }),
         )
         .name(t!("mix-curve"))
-        .max_w_full();
+        .max_w_full()
+        .restrict_to_axis();
 
         let previewing = self.playback.read(cx).mix_previewing();
         let refusal = self

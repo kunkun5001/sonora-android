@@ -62,6 +62,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- In the mix editor, sideways and vertical scrolling no longer trade places,
+  its 10ms arrows are larger, stand longer and answer cleanly, and closing it
+  no longer opens another pair behind it.
 - The mix editor's reset answers a tap without scrolling to the foot first.
 - On Android, swiping Sonora out of recents no longer stops playback.
 - Picking a mix preset no longer moves either track's start or end back.

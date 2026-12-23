@@ -59,6 +59,7 @@ pub struct TabBar {
     items: Vec<Button>,
     blurred: bool,
     reveal: Option<usize>,
+    axis: bool,
 }
 
 impl TabBar {
@@ -71,6 +72,7 @@ impl TabBar {
             items: Vec::new(),
             blurred: false,
             reveal: None,
+            axis: false,
         }
     }
 
@@ -122,6 +124,16 @@ impl TabBar {
     /// the row stays where the user left it.
     pub fn reveal(mut self, index: Option<usize>) -> Self {
         self.reveal = index;
+        self
+    }
+
+    /// Keeps the row to sideways scrolling alone, so a vertical drag or
+    /// wheel over it scrolls whatever stands behind it instead of being
+    /// handed to the row. For a bar inside a scrolling page, where the
+    /// default — a wheel turned either way slides the row — makes the
+    /// page lurch sideways under a finger scrolling down it.
+    pub fn restrict_to_axis(mut self) -> Self {
+        self.axis = true;
         self
     }
 }
@@ -242,6 +254,7 @@ impl RenderOnce for TabBar {
             items,
             blurred,
             reveal,
+            axis,
         } = self;
         let theme = *cx.theme();
         let glassy = blurred && blurring(cx);
@@ -299,9 +312,11 @@ impl RenderOnce for TabBar {
             .gap_1()
             .min_w_0()
             .when_some(rails.clone(), |row, rails| {
-                // No `restrict_scroll_to_axis`: a bar that scrolls in one axis only takes the
-                // wheel whichever way it was turned, which is what a row of tabs wants.
+                // No `restrict_scroll_to_axis` by default: a bar that scrolls in one axis only
+                // takes the wheel whichever way it was turned, which is what a row of tabs
+                // wants. A bar inside a scrolling page asks for the restriction instead.
                 row.overflow_x_scroll()
+                    .when(axis, |row| row.restrict_scroll_to_axis())
                     .track_scroll(&rails.scroll)
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
                         // gpui has already moved the row by the time this runs, so a row with
