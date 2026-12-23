@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The mix editor's preset row starts with none, for a pair with no transition.
 - The mix editor stands its presets and categories the way Spotify's does.
 - Editing a mix transition opens its own screen instead of a sheet.
 - A mix transition's start and end may stand anywhere in their tracks.
@@ -61,6 +62,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The mix editor's reset answers a tap without scrolling to the foot first.
 - On Android, swiping Sonora out of recents no longer stops playback.
 - Picking a mix preset no longer moves either track's start or end back.
 - Closing the mix transition editor always stops its looping preview and

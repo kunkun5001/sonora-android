@@ -152,6 +152,27 @@ impl Category {
     }
 }
 
+/// One choice in the preset row, in the order Spotify's editor stands
+/// them: none first, for a pair with no transition saved against it,
+/// then custom, then the presets by their place in `MIX_PRESETS`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetPick {
+    None,
+    Custom,
+    Preset(usize),
+}
+
+impl PresetPick {
+    /// The pick's place in the row, for scrolling it into sight.
+    fn place(self) -> usize {
+        match self {
+            PresetPick::None => 0,
+            PresetPick::Custom => 1,
+            PresetPick::Preset(index) => index + 2,
+        }
+    }
+}
+
 /// A timeline or minimap drag under way: what it shapes, where the finger
 /// started, the value then, and how many seconds a pixel of travel is
 /// worth, signed so the waveform or the minimap's marker follows the
@@ -261,6 +282,15 @@ impl Field {
             ),
             _ => seconds_label(amount),
         }
+    }
+}
+
+/// The join a pair with no transition saved against it makes: no fade,
+/// neither edge moved, neither level touched.
+fn plain_join() -> MixTransition {
+    MixTransition {
+        fade_seconds: 0.,
+        ..MixTransition::default()
     }
 }
 
@@ -607,7 +637,10 @@ impl MixEditor {
             from,
             from_id,
             to_id,
-            value: saved.unwrap_or_default(),
+            // A pair with nothing saved stands at none, the preset
+            // row's first choice: a plain join, until a preset, custom
+            // or a control shapes one and saves it.
+            value: saved.unwrap_or_else(plain_join),
             saved: saved.is_some(),
         });
         // The preview starts with the screen and loops until it closes,
@@ -666,8 +699,9 @@ impl MixEditor {
         cx.notify();
     }
 
-    /// Forgets the open pair's join and closes the screen on it.
-    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Forgets the open pair's saved join, so the pair stands at none
+    /// again and joins as the settings say.
+    fn forget(&mut self, cx: &mut Context<Self>) {
         if let (Some((scope, provider, playlist)), Some(editing)) =
             (self.key.clone(), self.editing.as_ref())
         {
@@ -676,12 +710,32 @@ impl MixEditor {
             match store.delete(&scope, &provider, &playlist, &from_id, &to_id) {
                 Ok(()) => {
                     self.pairs.remove(&(from_id, to_id));
+                    if let Some(editing) = &mut self.editing {
+                        editing.saved = false;
+                    }
                     self.playback
                         .update(cx, |playback, cx| playback.refresh_mix_transitions(cx));
                 }
                 Err(error) => log::warn!("mix: cannot delete a mix transition: {error:#}"),
             }
         }
+        cx.notify();
+    }
+
+    /// Picks none in the preset row: the saved join goes, the screen
+    /// stays open on the plain join, and the preview hears it that way.
+    fn pick_none(&mut self, cx: &mut Context<Self>) {
+        self.forget(cx);
+        if let Some(editing) = &mut self.editing {
+            editing.value = plain_join();
+        }
+        self.schedule_preview_restart(cx);
+        cx.notify();
+    }
+
+    /// Forgets the open pair's join and closes the screen on it.
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget(cx);
         self.close(window, cx);
     }
 
@@ -1517,7 +1571,9 @@ impl MixEditor {
         // what the category currently holds, at the row's far end: the
         // fade's preset or custom for volume, and for the rest that
         // nothing is built there yet
+        let saved = self.editing.as_ref().is_some_and(|editing| editing.saved);
         let holds = match category {
+            Category::Volume if !saved => t!("mix-chip-none"),
             Category::Volume => match value.preset() {
                 Some(preset) => i18n::lookup(preset.key, None),
                 None => t!("mix-chip-custom"),
@@ -1714,33 +1770,55 @@ impl Render for MixEditor {
         let theme = *cx.theme();
 
         // The preset row stands the way Spotify's editor stands it:
-        // custom first, lit while the fade is the listener's own shape,
-        // then the presets sideways. Picking one shapes the fade and
-        // curve alone; where either track starts or stops stays where
-        // it was put, and picking custom changes nothing at all.
-        let chosen_preset = MIX_PRESETS
-            .iter()
-            .position(|preset| Some(*preset) == value.preset());
-        let presets = TabBar::segmented(
-            "mix-presets",
-            std::iter::once((None, t!("mix-chip-custom"))).chain(
-                MIX_PRESETS
-                    .iter()
-                    .enumerate()
-                    .map(|(index, preset)| (Some(index), i18n::lookup(preset.key, None))),
-            ),
-            chosen_preset,
-            cx.listener(|this, picked: &Option<usize>, _, cx| {
-                if let (Some(index), Some(editing)) = (picked, &mut this.editing) {
-                    editing.value.apply_preset(MIX_PRESETS[*index]);
-                    this.save(cx);
-                    this.schedule_preview_restart(cx);
-                }
-            }),
-        )
-        .name(t!("mix-preset"))
-        .max_w_full()
-        .reveal(Some(chosen_preset.map_or(0, |index| index + 1)));
+        // none first, lit while the pair has no transition saved
+        // against it, then custom, lit while the fade is the
+        // listener's own shape, then the presets sideways. Picking a
+        // preset shapes the fade and curve alone; where either track
+        // starts or stops stays where it was put. Picking none forgets
+        // the saved join and stands the pair at a plain join, and
+        // picking custom from none saves the join as it stands.
+        let chosen = match saved {
+            false => PresetPick::None,
+            true => match MIX_PRESETS
+                .iter()
+                .position(|preset| Some(*preset) == value.preset())
+            {
+                Some(index) => PresetPick::Preset(index),
+                None => PresetPick::Custom,
+            },
+        };
+        let presets =
+            TabBar::segmented(
+                "mix-presets",
+                [
+                    (PresetPick::None, t!("mix-chip-none")),
+                    (PresetPick::Custom, t!("mix-chip-custom")),
+                ]
+                .into_iter()
+                .chain(MIX_PRESETS.iter().enumerate().map(|(index, preset)| {
+                    (PresetPick::Preset(index), i18n::lookup(preset.key, None))
+                })),
+                chosen,
+                cx.listener(|this, picked: &PresetPick, _, cx| match picked {
+                    PresetPick::None => this.pick_none(cx),
+                    PresetPick::Custom => {
+                        if this.editing.as_ref().is_some_and(|editing| !editing.saved) {
+                            this.save(cx);
+                            this.schedule_preview_restart(cx);
+                        }
+                    }
+                    PresetPick::Preset(index) => {
+                        if let Some(editing) = &mut this.editing {
+                            editing.value.apply_preset(MIX_PRESETS[*index]);
+                            this.save(cx);
+                            this.schedule_preview_restart(cx);
+                        }
+                    }
+                }),
+            )
+            .name(t!("mix-preset"))
+            .max_w_full()
+            .reveal(Some(chosen.place()));
 
         let curves = TabBar::segmented(
             "mix-curve",
@@ -1901,7 +1979,7 @@ impl Render for MixEditor {
                     .text_color(theme.muted_foreground)
                     .child(match saved {
                         true => t!("mix-saved"),
-                        false => t!("mix-not-saved"),
+                        false => t!("mix-chip-none"),
                     }),
             )
             .aside(

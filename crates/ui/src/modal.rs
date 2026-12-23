@@ -654,7 +654,15 @@ impl RenderOnce for Modal {
                     })
                     .when(!actions.is_empty(), |this| {
                         this.child(
+                            // The row stands over the scrolling body, whose
+                            // children below the fold keep hitboxes past
+                            // the body's foot: positioned and occluding, so
+                            // a tap on an answer or the aside is never
+                            // taken by a control scrolled out of sight
+                            // under it.
                             div()
+                                .relative()
+                                .occlude()
                                 .flex()
                                 .flex_none()
                                 .items_center()
