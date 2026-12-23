@@ -1336,7 +1336,7 @@ impl Playback {
             None => {
                 if let Some(display) = &self.mix_display {
                     let total = display.to.duration;
-                    let at = display.position(self.position);
+                    let at = display.position(self.live_position());
                     return (
                         match total.is_zero() {
                             true => at,
@@ -1349,7 +1349,10 @@ impl Playback {
                     .track
                     .as_ref()
                     .map_or(Duration::ZERO, |track| track.duration);
-                (self.position, self.shown_length(total, cx))
+                // the live clock, not the last report: a bar drawn between
+                // reports glides with it instead of stepping twice a second,
+                // which a wide bar in a landscape window shows plainly
+                (self.live_position(), self.shown_length(total, cx))
             }
         }
     }

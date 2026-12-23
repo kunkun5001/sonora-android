@@ -62,6 +62,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Progress bars and the mix preview playhead glide smoothly in wide
+  landscape windows, instead of stepping twice a second.
 - In the mix editor, sideways and vertical scrolling no longer trade places,
   its 10ms arrows are larger, stand longer and answer cleanly, and closing it
   no longer opens another pair behind it.

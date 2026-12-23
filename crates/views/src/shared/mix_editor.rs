@@ -31,7 +31,7 @@ use i18n::t;
 use music::{Track, TransitionCurve};
 use state::{
     Detail, Io, MAX_FADE_SECONDS, MAX_GAIN_DB, MIX_PRESETS, MixPairs, MixTransition, MixWaveforms,
-    Origin, Playback, Shelf, Sonora, mix_scope,
+    Origin, Playback, PlaybackState, Shelf, Sonora, mix_scope,
 };
 use ui::{
     ActiveTheme as _, Artwork, Button, Label, Modal, ModalFocus, Scrubber, ScrubberState,
@@ -1828,10 +1828,20 @@ impl MixEditor {
 }
 
 impl Render for MixEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(editing) = &self.editing else {
             return div().into_any_element();
         };
+        // The preview's playhead glides frame by frame while it sounds.
+        // Left to the twice-a-second position reports it jumps half a
+        // second of the span at a time, which a wide landscape timeline
+        // shows as a jerky step rather than a moving line.
+        {
+            let playback = self.playback.read(cx);
+            if playback.mix_previewing() && matches!(playback.state(), PlaybackState::Playing) {
+                window.request_animation_frame();
+            }
+        }
         let (from, value, saved) = (editing.from, editing.value, editing.saved);
         let tracks = self.detail.read(cx).tracks();
         let (Some(first), Some(second)) = (tracks.get(from), tracks.get(from + 1)) else {

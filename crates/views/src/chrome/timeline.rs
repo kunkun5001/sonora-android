@@ -9,7 +9,7 @@ use gpui::{
     TextRun, Window, canvas, div,
 };
 use i18n::t;
-use state::{AppSettings, Playback, Sonora};
+use state::{AppSettings, Playback, PlaybackState, Sonora};
 use ui::{Label, Scrubber, ScrubberState, clock, snapped, tabular};
 
 use crate::chrome::player_bar::LINE_DROP;
@@ -26,7 +26,9 @@ const TRACK: f32 = 0.5;
 const THUMB: f32 = 1.5;
 /// How many pixels the seek bar may move in a second of playback for it to step only when the
 /// clocks turn over. A slower bar moves at most this far a second late, which reads the same and
-/// halves the frames a playing track draws. A faster one keeps stepping on every position report.
+/// halves the frames a playing track draws. A faster one glides frame by frame while it plays:
+/// stepping on the twice-a-second position reports alone, a wide bar in a landscape window
+/// jumps several pixels at a time and reads as jerky.
 const STEP_WITH_CLOCKS: f32 = 3.;
 
 /// The window y of the middle of the seek line as the player bar last painted it.
@@ -247,6 +249,25 @@ impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale = window.scale_factor();
         self.drawn = Some(self.shown(cx));
+        // A fast bar glides: ask for the next frame while playback sounds,
+        // so the fill follows the live clock instead of stepping on the
+        // twice-a-second position reports. A slow bar keeps stepping with
+        // the clocks, and a drag stands where the finger has it.
+        if self.pending.is_none() {
+            let playback = self.playback.read(cx);
+            let (_, total) = playback.shown_time(cx);
+            let travel = match self.line_only {
+                true => f32::from(window.viewport_size().width),
+                false => f32::from(self.seek.travel(cx.theme().metrics.pad)),
+            };
+            let playing = match Sonora::global(cx).devices.read(cx).steered() {
+                Some(remote) => remote.state.playing,
+                None => matches!(playback.state(), PlaybackState::Playing),
+            };
+            if playing && travel > STEP_WITH_CLOCKS * total.as_secs_f32() {
+                window.request_animation_frame();
+            }
+        }
         let theme = *cx.theme();
         if self.line_only {
             // A bare progress line along the mini player's foot: the fill follows

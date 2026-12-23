@@ -1622,7 +1622,7 @@ impl FullscreenView {
                 hide,
             )
             .into_any_element(),
-            seek: dozing(self.seek(cx), hide).into_any_element(),
+            seek: dozing(self.seek(window, cx), hide).into_any_element(),
             tools: Some(
                 dozing(PlayerBar::tools_like(self.sessions.clone(), cx), hide).into_any_element(),
             ),
@@ -1722,7 +1722,7 @@ impl FullscreenView {
             .child(Transport::new(&self.playback).big(big).phone(phone))
     }
 
-    fn seek(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn seek(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = *cx.theme();
         let muted = theme.muted_foreground;
         let empty = muted.opacity(0.3);
@@ -1733,6 +1733,17 @@ impl FullscreenView {
         let held = Sonora::global(cx).listening.read(cx).held().is_some();
         let seekable = playback.has_shown_track(cx) && !streaming && !held;
         let (elapsed, total) = playback.shown_time(cx);
+        // A wide landscape seek bar glides frame by frame while playback
+        // sounds, the way the player bar's timeline does; stepping on the
+        // twice-a-second position reports alone jumps it several pixels
+        // at a time. The narrow portrait bar steps as it always has.
+        if self.pending.is_none()
+            && !portrait(window)
+            && matches!(playback.state(), PlaybackState::Playing)
+            && f32::from(self.seek.travel(theme.metrics.pad)) > 3. * total.as_secs_f32()
+        {
+            window.request_animation_frame();
+        }
         let time_left = self.settings.read(cx).player_bar_time_left();
         let time = SeekTime::of(elapsed, total, self.pending, streaming, time_left);
         let width = text * clock_ems(total, time_left);
@@ -1821,7 +1832,7 @@ impl FullscreenView {
             .items_center()
             .gap_3()
             .w_full()
-            .child(self.seek(cx))
+            .child(self.seek(window, cx))
             .child(
                 self.transport_row("fullscreen-transport", true, false, cx)
                     .relative()
