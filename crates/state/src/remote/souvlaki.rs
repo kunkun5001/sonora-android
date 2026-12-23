@@ -19,6 +19,11 @@ const SEEK_STEP: Duration = Duration::from_secs(5);
 /// has no shuffle, repeat or volume there.
 pub struct Controls {
     controls: MediaControls,
+    /// Whether the last published state was playing, so iOS can republish the
+    /// playback rate after metadata replaces the Now Playing dictionary and
+    /// reactivate the audio session only on a transition into playback.
+    #[cfg(target_os = "ios")]
+    playing: bool,
     /// The display of the same Windows transport controls `souvlaki` drives. Souvlaki keeps the
     /// last cover when a track arrives without one, so it is cleared here.
     #[cfg(target_os = "windows")]
@@ -38,6 +43,15 @@ impl Controls {
         };
         let mut controls = MediaControls::new(config).map_err(|error| anyhow!("{error:?}"))?;
         if let Err(error) = controls.attach(move |event| {
+            // iOS deactivates the audio session while the app sits paused in
+            // the background (and after an interruption). A control-center
+            // play then reached the engine with an inactive session and made
+            // no sound, so the session is reactivated here, synchronously in
+            // the command handler, before the queued command resumes playback.
+            #[cfg(target_os = "ios")]
+            if !matches!(event, MediaControlEvent::Pause | MediaControlEvent::Stop) {
+                reactivate_audio_session();
+            }
             if let Some(command) = command(event) {
                 commands.send(command).ok();
             }
@@ -46,6 +60,8 @@ impl Controls {
         }
         Ok(Self {
             controls,
+            #[cfg(target_os = "ios")]
+            playing: false,
             #[cfg(target_os = "windows")]
             display: hwnd.and_then(|hwnd| match display(hwnd) {
                 Ok(display) => Some(display),
@@ -80,6 +96,10 @@ impl Controls {
         if let Err(error) = self.controls.set_metadata(metadata) {
             log::warn!("remote: cannot publish the current track: {error:?}");
         }
+        // souvlaki replaces the whole Now Playing dictionary with the
+        // metadata, which drops the playback rate published below.
+        #[cfg(target_os = "ios")]
+        publish_playback_rate(self.playing);
     }
 
     pub fn set_playback(&mut self, state: &PlaybackState, at: Duration) {
@@ -92,6 +112,18 @@ impl Controls {
         if let Err(error) = self.controls.set_playback(playback) {
             log::warn!("remote: cannot publish playback state: {error:?}");
         }
+        #[cfg(target_os = "ios")]
+        {
+            let playing = matches!(state, PlaybackState::Playing | PlaybackState::Loading);
+            // souvlaki publishes the state and elapsed time but never the
+            // playback rate. Without it iOS does not treat the paused track
+            // as resumable from the control center and its clock runs on.
+            publish_playback_rate(playing);
+            if playing && !self.playing {
+                reactivate_audio_session();
+            }
+            self.playing = playing;
+        }
     }
 
     pub fn seeked(&mut self, _at: Duration) {}
@@ -101,6 +133,84 @@ impl Controls {
     pub fn set_shuffle(&mut self, _on: bool) {}
 
     pub fn set_repeat(&mut self, _repeat: Repeat) {}
+}
+
+/// Reactivates the playback-category audio session the iOS entry point
+/// configured at launch. iOS deactivates it while the app is paused in the
+/// background and when an interruption ends, and a stream restarted against
+/// an inactive session stays silent.
+#[cfg(target_os = "ios")]
+fn reactivate_audio_session() {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    let Some(class) = AnyClass::get(c"AVAudioSession") else {
+        return log::warn!("remote: AVAudioSession class is missing");
+    };
+    unsafe {
+        let session: *mut AnyObject = msg_send![class, sharedInstance];
+        if session.is_null() {
+            return log::warn!("remote: AVAudioSession sharedInstance is null");
+        }
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let active: bool = msg_send![session, setActive: true, error: &mut error];
+        log::info!("remote: audio session reactivated={active}");
+    }
+}
+
+/// Publishes `MPNowPlayingInfoPropertyPlaybackRate` (and the default rate)
+/// alongside the state and elapsed time souvlaki already publishes, keeping
+/// the rest of the Now Playing dictionary as it stands.
+#[cfg(target_os = "ios")]
+fn publish_playback_rate(playing: bool) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    unsafe extern "C" {
+        static MPNowPlayingInfoPropertyPlaybackRate: *mut AnyObject;
+        static MPNowPlayingInfoPropertyDefaultPlaybackRate: *mut AnyObject;
+    }
+
+    let (Some(center_class), Some(number_class)) = (
+        AnyClass::get(c"MPNowPlayingInfoCenter"),
+        AnyClass::get(c"NSNumber"),
+    ) else {
+        return log::warn!("remote: Now Playing classes are missing");
+    };
+    unsafe {
+        let center: *mut AnyObject = msg_send![center_class, defaultCenter];
+        if center.is_null() {
+            return;
+        }
+        let current: *mut AnyObject = msg_send![center, nowPlayingInfo];
+        if current.is_null() {
+            return;
+        }
+        let info: *mut AnyObject = msg_send![current, mutableCopy];
+        if info.is_null() {
+            return;
+        }
+        let rate: *mut AnyObject =
+            msg_send![number_class, numberWithDouble: if playing { 1.0 } else { 0.0 }];
+        if rate.is_null()
+            || MPNowPlayingInfoPropertyPlaybackRate.is_null()
+            || MPNowPlayingInfoPropertyDefaultPlaybackRate.is_null()
+        {
+            let _: () = msg_send![info, release];
+            return;
+        }
+        let _: () =
+            msg_send![info, setObject: &*rate, forKey: &*MPNowPlayingInfoPropertyPlaybackRate];
+        let default_rate: *mut AnyObject = msg_send![number_class, numberWithDouble: 1.0];
+        let _: () = msg_send![
+            info,
+            setObject: &*default_rate,
+            forKey: &*MPNowPlayingInfoPropertyDefaultPlaybackRate
+        ];
+        let _: () = msg_send![center, setNowPlayingInfo: &*info];
+        // mutableCopy hands back a retained dictionary.
+        let _: () = msg_send![info, release];
+    }
 }
 
 fn command(event: MediaControlEvent) -> Option<Command> {

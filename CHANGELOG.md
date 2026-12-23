@@ -51,6 +51,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- On iPhone, playback paused in the background resumes from the control
+  center and lock screen again.
 - The swipe preview cover rounds its corners like the fullscreen cover.
 - On iPhone the log panel closes again, and no black band stands under the tabs.
 - On iPhone Sonora carries its own icon, and the tab material reaches the

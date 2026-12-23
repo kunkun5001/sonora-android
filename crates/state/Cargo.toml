@@ -63,6 +63,11 @@ windows-sys.workspace = true
 objc2-core-foundation.workspace = true
 objc2-io-kit.workspace = true
 
+# Raw messages for the Now Playing playback rate and audio-session
+# reactivation the shared souvlaki path does not cover on iOS.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2.workspace = true
+
 [build-dependencies]
 embed.workspace = true
 
