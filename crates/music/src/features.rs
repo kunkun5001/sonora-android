@@ -413,16 +413,33 @@ pub trait Waveforms: Send + Sync {
     async fn waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>>;
 }
 
-/// A downloaded track's waveform can be read out of the copy kept in the vault, where the
+/// A kept track's waveform can be read out of the copy kept in the vault, a download or the
+/// cached copy of one that played, where the
 /// provider keeps that copy in a protected form only it can open, as Spotify keeps its
 /// downloads encrypted under the granted audio key. A track that is not downloaded has no
 /// waveform this way; nothing is fetched for the drawing.
 #[async_trait]
 pub trait KeptWaveforms: Send + Sync {
-    /// How loud the downloaded track is at evenly spaced moments from its start to its end,
+    /// How loud the kept track is at evenly spaced moments from its start to its end,
     /// each from 0 to 1, read out of `vault`. `None` where the track is not downloaded or
-    /// its kept copy does not decode.
+    /// it is not kept or its kept copy does not decode.
     async fn kept_waveform(
+        &self,
+        track_id: &str,
+        vault: Arc<crate::vault::Vault>,
+    ) -> Result<Option<Vec<f32>>>;
+}
+
+/// A track that is neither downloaded nor cached still has a waveform, because the provider
+/// serves its stream in the clear and fetching it for the drawing is the same fetch playback
+/// makes, as YouTube Music's plain AAC is. A provider whose stream is protected leaves this
+/// out: no key is asked for and nothing is decrypted for a drawing.
+#[async_trait]
+pub trait StreamedWaveforms: Send + Sync {
+    /// How loud the track is at evenly spaced moments from its start to its end, each from 0
+    /// to 1, fetched and decoded. `vault` is where the fetched copy may be kept, so the fetch
+    /// is not wasted. `None` where the stream could not be had or did not decode.
+    async fn streamed_waveform(
         &self,
         track_id: &str,
         vault: Arc<crate::vault::Vault>,
@@ -560,6 +577,7 @@ impl Feature for dyn CommentWriting {}
 impl Feature for dyn Reposts {}
 impl Feature for dyn Waveforms {}
 impl Feature for dyn KeptWaveforms {}
+impl Feature for dyn StreamedWaveforms {}
 impl Feature for dyn SongPages {}
 impl Feature for Playcounts {}
 impl Feature for Transcodes {}

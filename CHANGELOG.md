@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Edit how each playlist track joins the next, with presets and a looping preview.
 - The mix editor draws each track's waveform where one can be read, downloaded Spotify tracks included, and dragging a waveform, its 10ms arrows or the whole-track minimap that appears while it is touched shapes the join.
 - While tracks fade into each other, the player already shows the next one.
+- The mix editor reads waveforms for online YouTube Music tracks and for Spotify tracks that have played.
 
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
 - On Quest, the window transparency setting can show the room behind Sonora.

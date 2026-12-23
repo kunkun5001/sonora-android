@@ -29,9 +29,9 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use music::features::{
-    AiMarks, ArtistBios, CollectionRadio, Comments, Downloads, Keeps, NewReleases, PlaylistArrival,
-    PlaylistCovers, PlaylistOrder, PlaylistVisibility, PublicService, Qualities, Radio, ServiceIds,
-    SkipSegments, SongArrival, SongPages,
+    AiMarks, ArtistBios, CollectionRadio, Comments, Downloads, Keeps, KeptWaveforms, NewReleases,
+    PlaylistArrival, PlaylistCovers, PlaylistOrder, PlaylistVisibility, PublicService, Qualities,
+    Radio, ServiceIds, SkipSegments, SongArrival, SongPages, StreamedWaveforms,
 };
 use music::{
     AccountChoices, AccountKind, Arrival, Features, Identity, InputSource, MusicProvider,
@@ -198,12 +198,12 @@ impl YouTubeProvider {
         let client = Arc::new(client);
         ProviderSession {
             profile,
-            playback: playback::factory(api),
+            playback: playback::factory(api.clone()),
             shape: Shape::Saved,
             authenticated: true,
             // Your own playlists carry no dates, and add a song at the bottom unless set
             // otherwise.
-            features: features(&client)
+            features: features(&client, &api)
                 .with::<dyn PlaylistCovers>(client.clone())
                 .with::<dyn PlaylistOrder>(client.clone())
                 .with::<dyn NewReleases>(client.clone())
@@ -222,7 +222,7 @@ impl YouTubeProvider {
                 display_name: "YouTube Music".to_string(),
                 avatar: None,
             },
-            features: features(&client),
+            features: features(&client, &api),
             api: client,
             playback: playback::factory(api),
             shape: Shape::Saved,
@@ -382,7 +382,7 @@ impl YouTubeProvider {
 
 /// What a YouTube session offers whether or not it is signed in. Liked music carries no dates,
 /// but it lists the latest like first.
-fn features(client: &Arc<YouTubeClient>) -> Features {
+fn features(client: &Arc<YouTubeClient>, api: &Arc<YtMusic>) -> Features {
     Features::default()
         .fact(ArtistBios)
         .with::<dyn Radio>(client.clone())
@@ -392,6 +392,8 @@ fn features(client: &Arc<YouTubeClient>) -> Features {
         .with::<dyn AiMarks>(Arc::new(ai::Marks::default()))
         .with::<dyn Comments>(client.clone())
         .with::<dyn SongPages>(client.clone())
+        .with::<dyn KeptWaveforms>(Arc::new(playback::KeptWaveforms))
+        .with::<dyn StreamedWaveforms>(Arc::new(playback::StreamedWaveforms::new(api.clone())))
         .fact(Keeps)
         .fact(Downloads)
         .fact(Qualities(playback::QUALITIES))

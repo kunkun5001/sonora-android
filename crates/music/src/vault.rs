@@ -464,6 +464,20 @@ impl Shelf {
         Some((kept.facts, kept.source.into_reader(kept.length)))
     }
 
+    /// The kept copy of track `id` as `variant` describes it, a download first and then the
+    /// cached copy of one that played, ready to be read anywhere in it. Unlike
+    /// [`find`](Self::find) it neither waits for the vault to unlock nor promotes a cached
+    /// copy a download is wanted for, so it suits a reader that only looks, as a waveform
+    /// reader does.
+    pub fn open_kept(&self, id: &str, variant: &str) -> Option<(Vec<u8>, StoredReader)> {
+        if let Some(kept) = self.find_download(id) {
+            return Some((kept.facts, kept.source.into_reader(kept.length)));
+        }
+        let prk = self.vault.keys.get()?;
+        let kept = self.find_in(prk, Place::Cache, id, variant)?;
+        Some((kept.facts, kept.source.into_reader(kept.length)))
+    }
+
     /// Marks track `id` as being downloaded, so the next fetch of it is kept as a download.
     /// `label` names the file when the download is plain, and `None` names it after a hash.
     pub fn want(&self, id: &str, label: Option<String>) {

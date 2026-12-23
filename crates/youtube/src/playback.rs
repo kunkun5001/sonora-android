@@ -7,6 +7,7 @@
 //! from a [`ranged::Reach`] download of its own, started at the segment's first byte. The
 //! threads, the queue, the preload, the gapless join and the loudness gain are the engine's.
 
+use std::io::Cursor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -340,6 +341,108 @@ async fn attempt_open(
         duration: format.duration,
         encoding: served(&format.codec, format.bitrate / 1000),
     })
+}
+
+/// How loud a kept track is along its length, read out of the copy in the
+/// vault: a download, or the cached copy of one that played. The kept bytes
+/// are the plain fMP4 YouTube sent, so they decode as they lie.
+pub(crate) struct KeptWaveforms;
+
+#[async_trait]
+impl music::features::KeptWaveforms for KeptWaveforms {
+    async fn kept_waveform(
+        &self,
+        track_id: &str,
+        vault: Arc<music::vault::Vault>,
+    ) -> Result<Option<Vec<f32>>> {
+        let id = track_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let shelf = vault.shelf("youtube");
+            // A download is found whatever the variant, and a cached copy
+            // under the ceiling it played at, so every ceiling is asked.
+            let kept = [None, Some(160_000), Some(64_000)]
+                .into_iter()
+                .find_map(|ceiling| shelf.open_kept(&id, &variant(ceiling)));
+            let Some((_, reader)) = kept else {
+                return Ok(None);
+            };
+            music::waveform::levels(reader, 1800)
+        })
+        .await
+        .context("cannot read the kept waveform")?
+    }
+}
+
+/// How loud a track that was never kept is along its length. YouTube serves
+/// the stream in the clear, so the waveform fetch is the fetch playback
+/// makes, at the lowest level there is: a drawing needs the shape, not the
+/// fidelity, and the copy is kept in the vault's cache on its way through
+/// so it is not fetched twice. A track being downloaded is left to its
+/// download rather than pinned at this level.
+pub(crate) struct StreamedWaveforms {
+    api: Arc<YtMusic>,
+}
+
+impl StreamedWaveforms {
+    pub(crate) fn new(api: Arc<YtMusic>) -> Self {
+        Self { api }
+    }
+}
+
+/// The most a waveform fetch may take before it is given up, and how long
+/// the whole fetch may run. A song at the lowest level is a megabyte or
+/// two; these only bound a stream that is not a song.
+const WAVEFORM_CEILING: usize = 64 * 1024 * 1024;
+const WAVEFORM_PATIENCE: Duration = Duration::from_secs(60);
+
+#[async_trait]
+impl music::features::StreamedWaveforms for StreamedWaveforms {
+    async fn streamed_waveform(
+        &self,
+        track_id: &str,
+        vault: Arc<music::vault::Vault>,
+    ) -> Result<Option<Vec<f32>>> {
+        let ceiling = ceiling(Quality::Low);
+        let fetch = async {
+            let (format, audio) =
+                tokio::time::timeout(PATIENCE, self.api.open_audio_within(track_id, ceiling))
+                    .await
+                    .context("stream metadata timed out")??;
+            let shelf = vault.shelf("youtube");
+            let audio = Download(audio);
+            let mut audio = match shelf.is_wanted(track_id) {
+                true => Recording::through(audio),
+                false => {
+                    let facts = Facts {
+                        loudness_db: format.loudness_db,
+                        duration_ms: format.duration.map(|duration| duration.as_millis() as u64),
+                        codec: format.codec.clone(),
+                        kbps: format.bitrate / 1000,
+                    };
+                    shelf.keep(
+                        track_id,
+                        &variant(ceiling),
+                        move || serde_json::to_vec(&facts).ok(),
+                        audio,
+                    )
+                }
+            };
+            let mut bytes = Vec::new();
+            while let Some(chunk) = audio.chunk().await? {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() > WAVEFORM_CEILING {
+                    anyhow::bail!("the stream is larger than a waveform fetch may take");
+                }
+            }
+            Ok::<_, anyhow::Error>(bytes)
+        };
+        let bytes = tokio::time::timeout(WAVEFORM_PATIENCE, fetch)
+            .await
+            .context("waveform fetch timed out")??;
+        tokio::task::spawn_blocking(move || music::waveform::levels(Cursor::new(bytes), 1800))
+            .await
+            .context("cannot read the streamed waveform")?
+    }
 }
 
 /// The segment index and the edit list, which sit at the front of the file inside what the
