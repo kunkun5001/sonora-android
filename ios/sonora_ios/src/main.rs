@@ -146,8 +146,10 @@ fn open_url(url: &str) {
 
 /// Puts the audio session in the playback category and activates it, which
 /// is what lets playback continue in the background (with the `audio`
-/// background mode) and past the silent switch. Raw messages keep this free
-/// of an AVFoundation binding crate; the framework is linked directly.
+/// background mode) and past the silent switch. A force quit from the app
+/// switcher still ends the process and the music with it; iOS offers no
+/// way around that. Raw messages keep this free of an AVFoundation binding
+/// crate; the framework is linked directly.
 #[cfg(target_os = "ios")]
 fn configure_audio_session() {
     #[link(name = "AVFoundation", kind = "framework")]

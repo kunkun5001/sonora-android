@@ -37,3 +37,10 @@ lock-screen controls through the shared remote path, and cookie sign-ins in
 a WKWebView sheet. OAuth pages still open in the system browser, and the
 loopback redirect across the Safari round-trip is unverified. Not yet wired:
 document picking for local files and Keychain storage for the vault key.
+
+Background playback covers leaving the app (home gesture, app switch,
+screen lock): the `audio` background mode plus the playback-category
+AVAudioSession keep the process running. Swiping Sonora away in the app
+switcher is a force quit, which ends the process outright; iOS gives no
+app a way to keep playing through that, Spotify included. To keep
+listening, leave Sonora in the switcher instead of swiping it away.
