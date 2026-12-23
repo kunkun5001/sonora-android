@@ -23,9 +23,10 @@ use std::time::{Duration, Instant};
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString, Task,
-    TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, fill, point, px, relative, svg,
+    AnyElement, App, Bounds, ContentMask, Context, DispatchPhase, Entity, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, SharedString,
+    Task, TouchDragEvent, TouchPhase, WeakEntity, Window, canvas, div, fill, point, px, relative,
+    svg,
 };
 use i18n::t;
 use music::{Track, TransitionCurve};
@@ -42,10 +43,11 @@ use ui::{
 /// with the values as they now stand.
 const PREVIEW_RESTART: Duration = Duration::from_millis(600);
 /// How tall the preview timeline stands, its two lanes and the room
-/// between them.
-const TIMELINE_HEIGHT: gpui::Pixels = px(144.);
+/// between them. Tall the way Spotify's editor stands its lanes, so a
+/// waveform's rise and fall reads at a glance instead of as a strip.
+const TIMELINE_HEIGHT: gpui::Pixels = px(192.);
 /// How tall a whole track's minimap stands over or under the timeline.
-const MINIMAP_HEIGHT: gpui::Pixels = px(34.);
+const MINIMAP_HEIGHT: gpui::Pixels = px(44.);
 /// How long the 10ms arrows stand after a lane was last touched. Long
 /// enough to aim at one, press it a few times and look at the result
 /// before they go.
@@ -1131,6 +1133,65 @@ impl MixEditor {
         }
     }
 
+    /// One waveform as a single continuous shape filling `rect` top to
+    /// bottom at its loudest, the way Spotify's editor draws it, rather
+    /// than a row of separate bars with gaps between them. `shares` holds
+    /// one height share per column across the rect, mirrored around its
+    /// middle; a `None` column stands outside the track and breaks the
+    /// shape there instead of drawing a line through silence that is not
+    /// the track's.
+    fn paint_wave(window: &mut Window, rect: Bounds<Pixels>, shares: &[Option<f32>], color: Hsla) {
+        if shares.is_empty() || rect.size.width <= px(0.) || rect.size.height <= px(0.) {
+            return;
+        }
+        let middle = rect.top() + rect.size.height / 2.;
+        let x = |column: usize| {
+            rect.left() + rect.size.width * ((column as f32 + 0.5) / shares.len() as f32)
+        };
+        let mut run: Vec<(usize, f32)> = Vec::new();
+        let flush = |run: &mut Vec<(usize, f32)>, window: &mut Window| {
+            if run.is_empty() {
+                return;
+            }
+            // A lone column still stands a column wide, so a short run at
+            // a track's edge does not vanish between its neighbours.
+            let step = rect.size.width / shares.len() as f32;
+            let mut outline: Vec<Point<Pixels>> = Vec::with_capacity(run.len() * 2 + 2);
+            if run.len() == 1 {
+                let (column, share) = run[0];
+                let half = rect.size.height * share.clamp(0.02, 1.) / 2.;
+                outline.extend([
+                    point(x(column) - step / 2., middle - half),
+                    point(x(column) + step / 2., middle - half),
+                    point(x(column) + step / 2., middle + half),
+                    point(x(column) - step / 2., middle + half),
+                ]);
+            } else {
+                for (column, share) in run.iter() {
+                    let half = rect.size.height * share.clamp(0.02, 1.) / 2.;
+                    outline.push(point(x(*column), middle - half));
+                }
+                for (column, share) in run.iter().rev() {
+                    let half = rect.size.height * share.clamp(0.02, 1.) / 2.;
+                    outline.push(point(x(*column), middle + half));
+                }
+            }
+            let mut path = PathBuilder::fill();
+            path.add_polygon(&outline, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+            run.clear();
+        };
+        for (column, share) in shares.iter().enumerate() {
+            match share {
+                Some(share) => run.push((column, *share)),
+                None => flush(&mut run, window),
+            }
+        }
+        flush(&mut run, window);
+    }
+
     /// One whole track as a minimap, standing in for its track row while
     /// a lane was just touched, as Spotify's editor shows it: its waveform
     /// where one could be read, a plain band where not, with the span the
@@ -1166,7 +1227,7 @@ impl MixEditor {
             _ => (0., 0., 0.),
         };
         let band = theme.muted_foreground.opacity(0.12);
-        let bars = theme.muted_foreground.opacity(0.55);
+        let wave = theme.muted_foreground.opacity(0.55);
         let shade = theme.progress_bar.opacity(0.25);
         let mark_color = theme.progress_bar;
         let bounds_cell = self.minimap_bounds[usize::from(!outgoing)].clone();
@@ -1269,24 +1330,15 @@ impl MixEditor {
                         if let (Some(levels), Some(duration)) = (&levels, duration) {
                             let range = Self::range(levels);
                             let columns = (f32::from(width) / 3.).max(1.) as usize;
-                            for column in 0..columns {
-                                let from = duration * column as f64 / columns as f64;
-                                let to = duration * (column + 1) as f64 / columns as f64;
-                                let Some(level) = Self::level_at(levels, duration, from, to) else {
-                                    continue;
-                                };
-                                let tall = height * Self::spread(level, range).clamp(0.04, 1.);
-                                window.paint_quad(fill(
-                                    gpui::Bounds::new(
-                                        point(
-                                            bounds.left() + px(column as f32 * 3.),
-                                            bounds.top() + (height - tall) / 2.,
-                                        ),
-                                        gpui::size(px(2.), tall),
-                                    ),
-                                    bars,
-                                ));
-                            }
+                            let shares: Vec<Option<f32>> = (0..columns)
+                                .map(|column| {
+                                    let from = duration * column as f64 / columns as f64;
+                                    let to = duration * (column + 1) as f64 / columns as f64;
+                                    Self::level_at(levels, duration, from, to)
+                                        .map(|level| Self::spread(level, range))
+                                })
+                                .collect();
+                            Self::paint_wave(window, bounds, &shares, wave);
                         }
                         if let Some(duration) = duration.filter(|duration| *duration > 0.) {
                             let share = |at: f64| (at / duration).clamp(0., 1.) as f32;
@@ -1344,8 +1396,8 @@ impl MixEditor {
         let shade = theme.progress_bar.opacity(0.18);
         let line = theme.progress_bar;
         let head = theme.foreground;
-        let bars = theme.muted_foreground.opacity(0.55);
-        let bars_fade = theme.progress_bar.opacity(0.75);
+        let wave = theme.muted_foreground.opacity(0.55);
+        let wave_fade = theme.progress_bar.opacity(0.75);
         // Each lane's slice of its track: the outgoing lane ends where the
         // track stops, the incoming one starts where the track starts,
         // and the span reaches the preview's lead either side.
@@ -1519,8 +1571,11 @@ impl MixEditor {
                         });
                         let width = bounds.size.width;
                         let height = bounds.size.height;
-                        let lane_h = height * 0.36;
-                        let lanes = [bounds.top() + height * 0.07, bounds.top() + height * 0.57];
+                        // Each lane fills most of its half, so the wave
+                        // stands tall the way Spotify's does; the halves'
+                        // centres stay where the arrows stand.
+                        let lane_h = height * 0.44;
+                        let lanes = [bounds.top() + height * 0.03, bounds.top() + height * 0.53];
                         for top in lanes {
                             window.paint_quad(fill(
                                 gpui::Bounds::new(
@@ -1538,36 +1593,36 @@ impl MixEditor {
                             ),
                             shade,
                         ));
-                        // each lane's waveform over the span it previews
+                        // each lane's waveform over the span it previews,
+                        // one continuous shape, lit through the fade's span
                         for (side, top) in lanes.into_iter().enumerate() {
                             let Some((levels, duration, starts)) = &lanes_wave[side] else {
                                 continue;
                             };
                             let range = Self::range(levels);
                             let columns = (f32::from(width) / 3.).max(1.) as usize;
-                            for column in 0..columns {
-                                let from = starts + span * column as f64 / columns as f64;
-                                let to = starts + span * (column + 1) as f64 / columns as f64;
-                                let Some(level) = Self::level_at(levels, *duration, from, to)
-                                else {
-                                    continue;
-                                };
-                                let tall = lane_h * Self::spread(level, range).clamp(0.04, 1.);
-                                let at = column as f32 / columns as f32;
-                                let color = match (fade_from..=fade_to).contains(&at) {
-                                    true => bars_fade,
-                                    false => bars,
-                                };
-                                window.paint_quad(fill(
-                                    gpui::Bounds::new(
-                                        point(
-                                            bounds.left() + px(column as f32 * 3.),
-                                            top + (lane_h - tall) / 2.,
-                                        ),
-                                        gpui::size(px(2.), tall),
-                                    ),
-                                    color,
-                                ));
+                            let shares: Vec<Option<f32>> = (0..columns)
+                                .map(|column| {
+                                    let from = starts + span * column as f64 / columns as f64;
+                                    let to = starts + span * (column + 1) as f64 / columns as f64;
+                                    Self::level_at(levels, *duration, from, to)
+                                        .map(|level| Self::spread(level, range))
+                                })
+                                .collect();
+                            let rect = gpui::Bounds::new(
+                                point(bounds.left(), top),
+                                gpui::size(width, lane_h),
+                            );
+                            Self::paint_wave(window, rect, &shares, wave);
+                            if fade_to > fade_from {
+                                let lit = gpui::Bounds::new(
+                                    point(bounds.left() + width * fade_from, top),
+                                    gpui::size(width * (fade_to - fade_from), lane_h),
+                                );
+                                window.with_content_mask(
+                                    Some(ContentMask { bounds: lit }),
+                                    |window| Self::paint_wave(window, rect, &shares, wave_fade),
+                                );
                             }
                         }
                         // each side's level through the span: held, traded

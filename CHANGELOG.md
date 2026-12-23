@@ -36,6 +36,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The mix editor's waveforms stand taller as one continuous shape.
 - The mix editor's preset row starts with none, for a pair with no transition.
 - The mix editor stands its presets and categories the way Spotify's does.
 - Editing a mix transition opens its own screen instead of a sheet.
