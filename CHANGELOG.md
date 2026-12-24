@@ -63,6 +63,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Bottom sheets keep standing as sheets when a Quest panel is widened a
+  little past square, instead of flipping into small anchored menus whose
+  rows answer hover; a landscape phone too short for a popover gets sheets
+  too.
 - The fullscreen player picks its wide or narrow layout by the window's
   shape and height, not its width alone: a landscape panel under the old
   width threshold keeps the wide player, and a landscape phone too short

@@ -13,6 +13,7 @@ use gpui::{
 use crate::button::Button;
 use crate::form::{FORM_CONTEXT, Submit};
 use crate::input::FocusAfterFrame as _;
+use crate::layout::sheet_window;
 use crate::linger::Linger;
 use crate::menu::{ESCAPE_KEY, SHEET_RISE, SHEET_TALL, WINDOW_MARGIN, menu_open};
 use crate::metrics::{Rounding, Text, snapped};
@@ -429,7 +430,7 @@ impl RenderOnce for Modal {
         let mut overrides = std::mem::take(base.style());
         let viewport = window.viewport_size();
         let portrait = viewport.height > viewport.width;
-        let sheet = sheet && !page && portrait;
+        let sheet = sheet && !page && sheet_window(viewport);
         if sheet || page {
             // A sheet or a page stands at its own width and height whatever
             // panel size the dialog was given, as a menu sheet does.

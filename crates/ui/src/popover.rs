@@ -10,6 +10,7 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::layout::sheet_window;
 use crate::long_press::{self, LongPress};
 use crate::menu::{Menu, Trigger};
 use crate::scrollbar::Scrollbar;
@@ -179,7 +180,7 @@ impl RenderOnce for Popover {
         let open = group.shows(key);
         let trigger = group.trigger(key);
         let viewport = window.viewport_size();
-        let sheet = viewport.height > viewport.width;
+        let sheet = sheet_window(viewport);
         // A sheet is picked by tapping, so no press is held over it: a long press
         // would let go over the rising sheet and pick whatever slid under the finger.
         let press = (menu.is_some() && !disabled && !sheet)

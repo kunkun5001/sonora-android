@@ -109,7 +109,7 @@ pub use input::{
 pub use kbd::Kbd;
 pub use label::{Faint, Label, SpokenLabel, Tails};
 pub use lattice::Lattice;
-pub use layout::{ALWAYS, GRAND, MIN_CONTENT, ROOMY, Room, SNUG, Steady, VAST, WIDE};
+pub use layout::{ALWAYS, GRAND, MIN_CONTENT, ROOMY, Room, SNUG, Steady, VAST, WIDE, sheet_window};
 pub use lazy::Lazy;
 pub use level_meter::LevelMeter;
 pub use linger::{Linger, lingers};
