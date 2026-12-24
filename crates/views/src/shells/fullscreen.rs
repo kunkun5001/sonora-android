@@ -23,13 +23,13 @@ use state::{
 };
 use ui::{
     ActiveTheme as _, Artwork, Badge, Button, FingerVelocity, Flight, Label, Motion, Motioned as _,
-    Popup, Room, Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Veiled as _,
-    Zoom, clock, snapped,
+    Popup, Scrollbar, Scrubber, ScrubberState, Springs, Sprung, TabBar, Text, Veiled as _, Zoom,
+    clock, snapped,
 };
 
 use crate::chrome::{
     Aside, BarParts, COVER_GAP, Footing, PerchMoved, PlayerBar, SessionsButton, TitleBarOptions,
-    Volume, jam, members, portrait,
+    Volume, fullscreen_wide, jam, members, portrait,
 };
 use crate::shared::artist_links::ArtistLinks as _;
 use crate::shared::menus::{CardMenu, ItemMenu};
@@ -649,13 +649,13 @@ impl FullscreenView {
     /// bar along the bottom where the player bar has it, so there the bar's only flies to and
     /// from the artwork tab.
     pub(crate) fn cover_flies(&self, window: &Window) -> bool {
-        Room::of(window.viewport_size().width).fits(Room::Wide) || self.panel.is_none()
+        fullscreen_wide(window) || self.panel.is_none()
     }
 
     /// Whether the bar along the bottom gives its cover's place to the title, which it does
     /// below `Room::Wide` on the artwork tab, where the big cover shows the same art.
     pub(crate) fn tucks_cover(&self, window: &Window) -> bool {
-        !Room::of(window.viewport_size().width).fits(Room::Wide) && self.panel.is_none()
+        !fullscreen_wide(window) && self.panel.is_none()
     }
 
     /// How much of its place beside the title the bar's cover keeps, given how much of the tab
@@ -2376,7 +2376,7 @@ impl Shell for FullscreenView {
     fn footing(&self, window: &Window, cx: &App) -> Footing {
         let metrics = cx.theme().metrics;
         let viewport = window.viewport_size().width;
-        if !Room::of(viewport).fits(Room::Wide) {
+        if !fullscreen_wide(window) {
             return Footing::open(
                 self.bar_height(window, cx) + px(PILL_LIFT) + Self::pill_height(cx),
             );
@@ -2405,8 +2405,7 @@ impl Render for FullscreenView {
         // The cover's flight reports its zoom as it prepaints, after the artwork read it.
         let zoomed = self.cover_zoom.get();
         let viewport = window.viewport_size();
-        let room = Room::of(viewport.width);
-        let narrow = !room.fits(Room::Wide);
+        let narrow = !fullscreen_wide(window);
         // The portrait artwork tab lays out like the wide player: a moderate
         // centred cover with the title and artist centred under it, and the seek
         // bar and transport in the bar along the foot. A panel over it keeps the
@@ -2564,7 +2563,7 @@ impl Render for FullscreenView {
             FullscreenControlsAutohide::AlwaysHidden => 1.,
         };
         let (tall, wide, ceiling, tall_rest, wide_rest, ceiling_rest) =
-            match (room.fits(Room::Wide), portrait_cover) {
+            match (!narrow, portrait_cover) {
                 (true, _) => (
                     COVER_TALL,
                     COVER_WIDE,
@@ -2844,11 +2843,7 @@ impl Render for FullscreenView {
             // Below `Room::Wide` the page keeps the player bar's own side padding, which is the
             // corner's too, so the strip and the row along the bottom start and end where the
             // bar's do.
-            .when_else(
-                room.fits(Room::Wide),
-                |this| this.px_8(),
-                |this| this.px_5(),
-            )
+            .when_else(!narrow, |this| this.px_8(), |this| this.px_5())
             .pb(foot)
             // Sideways, only the cover and title page travels, one to one
             // with the finger, with the preview page beside it; the head,

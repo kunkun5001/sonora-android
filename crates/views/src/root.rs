@@ -24,7 +24,8 @@ use ui::{
 
 use crate::chrome::{
     Busy, Chrome, JamCode, JamInvite, JamJoin, PlayerBar, SessionCode, SessionJoin, ThemeInvite,
-    TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper, portrait,
+    TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper,
+    fullscreen_wide, portrait,
 };
 use crate::screens::customize::{self, CustomizeView};
 use crate::screens::radio::RadioView;
@@ -1690,7 +1691,7 @@ impl Render for Root {
         // window only fades it in too. The zoom is a layer, and a backdrop blurred into a layer
         // already holds the window's alpha, which the layer then lays over the window once more,
         // so the visualizer's band would stand darker until the zoom let go and then jump.
-        let grows = ui::Room::of(viewport.width).fits(ui::Room::Wide) && !dissolving;
+        let grows = fullscreen_wide(window) && !dissolving;
         // How many pixels the zoom still takes off the window's longer side. It lets go once
         // that is under one, half a pixel at each edge.
         let spread = zooming * SHELL_ZOOM * reach;

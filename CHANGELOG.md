@@ -63,6 +63,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The fullscreen player picks its wide or narrow layout by the window's
+  shape and height, not its width alone: a landscape panel under the old
+  width threshold keeps the wide player, and a landscape phone too short
+  for it keeps the narrow one instead of crushing the cover.
 - Progress bars and the mix preview playhead glide smoothly in wide
   landscape windows, instead of stepping twice a second.
 - In the mix editor, sideways and vertical scrolling no longer trade places,
