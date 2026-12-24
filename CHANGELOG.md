@@ -63,6 +63,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The mini player answers taps and swipes again after a menu item is
+  picked: picking closed the menu but left its escape watch armed, so
+  the player kept leaving its taps to a menu that was no longer there.
+- A long title too long for the mini player scrolls sideways to show its
+  end instead of ellipsizing, resting at each end.
 - A long title or artist line in the fullscreen player ellipsizes inside
   the panel instead of running off both edges of a portrait window.
 - Bottom sheets keep standing as sheets when a Quest panel is widened a

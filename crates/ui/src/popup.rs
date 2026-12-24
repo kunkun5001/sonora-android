@@ -147,6 +147,7 @@ impl RenderOnce for Popup {
                 menu.on_dismiss(move |_, window, cx| outside(&(), window, cx))
                     .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                         cx.stop_propagation();
+                        menu::disarm(cx);
                         menu::release(&searches, window, cx);
                         toggled(&(), window, cx);
                     })

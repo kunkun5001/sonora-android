@@ -12,7 +12,7 @@ use gpui::{
 use crate::button::Button;
 use crate::layout::sheet_window;
 use crate::long_press::{self, LongPress};
-use crate::menu::{Menu, Trigger};
+use crate::menu::{Menu, Trigger, disarm};
 use crate::scrollbar::Scrollbar;
 
 /// Runs when a click or a long press on the trigger opens the popover.
@@ -201,6 +201,11 @@ impl RenderOnce for Popover {
                     return;
                 }
                 group.toggle(key);
+                if !group.shows(key) {
+                    // Toggling shut never runs the menu's dismiss, so its
+                    // escape watch would stay armed over nothing.
+                    disarm(cx);
+                }
                 if let Some(on_open) = on_open.as_ref().filter(|_| group.shows(key)) {
                     on_open(&(), window, cx);
                 }

@@ -52,6 +52,7 @@ pub(crate) fn track_details<V: 'static>(
     mode: DetailsMode,
     open_menu: OpenMenu<V>,
     actions_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
+    marquee: Option<Pixels>,
     cx: &mut Context<V>,
 ) -> gpui::Div {
     let theme = cx.theme();
@@ -87,10 +88,23 @@ pub(crate) fn track_details<V: 'static>(
                         open_menu(this, event.position, window, cx);
                     }),
                 )
-                .child(ClippedText::new("title", name).perch(Perch::Above))
-                .min_w_0()
-                .truncate()
-                .tails()
+                .map(|this| match marquee {
+                    // The mini player scrolls a title too long for its slot
+                    // sideways instead of ellipsizing it, the way Spotify
+                    // does: the whole line stands inside a clipped box and
+                    // travels left by the offset the bar counted.
+                    Some(offset) => this.flex_1().min_w_0().overflow_hidden().child(
+                        div()
+                            .whitespace_nowrap()
+                            .layer_translate(gpui::point(-offset, Pixels::ZERO))
+                            .child(name),
+                    ),
+                    None => this
+                        .child(ClippedText::new("title", name).perch(Perch::Above))
+                        .min_w_0()
+                        .truncate()
+                        .tails(),
+                })
         }
         None => div()
             .id("now-playing-album")

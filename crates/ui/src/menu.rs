@@ -942,6 +942,18 @@ impl RenderOnce for Menu {
                 dismiss(&(), window, cx);
             })
         });
+        // Picking an item closes the menu through its action, not its
+        // dismiss, so the action stands the escape watch down too. Left
+        // armed, it kept answering `menu_open` for a menu that was gone,
+        // and everything that leaves taps to an open menu — the mini
+        // player's tap, swipe and long press — stayed dead until another
+        // menu happened to open and close by dismissal.
+        let action = action.map(|action| -> Action {
+            Rc::new(move |event, window, cx| {
+                disarm(cx);
+                action(event, window, cx);
+            })
+        });
         let pickable: Vec<usize> = items
             .iter()
             .enumerate()
@@ -1716,6 +1728,15 @@ impl RenderOnce for Menu {
         } else {
             menu.into_any_element()
         }
+    }
+}
+
+/// Stands the escape watch down without closing anything, for the paths
+/// that close a menu without running its dismiss: picking an item, or a
+/// trigger toggling its own menu shut.
+pub(crate) fn disarm(cx: &App) {
+    if let Some(escape) = cx.try_global::<Escape>() {
+        escape.0.borrow_mut().take();
     }
 }
 

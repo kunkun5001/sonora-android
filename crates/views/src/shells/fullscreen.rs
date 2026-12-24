@@ -1582,6 +1582,7 @@ impl FullscreenView {
                 DetailsMode::Fullscreen,
                 Self::menu_at,
                 None,
+                None,
                 cx,
             )
         });
