@@ -1411,6 +1411,8 @@ impl FullscreenView {
                                 false => this.role(Role::Label).aria_value(title.clone()),
                             })
                             .min_w_0()
+                            .max_w_full()
+                            .flex_shrink(1.)
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .text_size(theme.text(Text::Title))
@@ -1446,6 +1448,8 @@ impl FullscreenView {
                             shared::quiet(&theme),
                         )
                         .text_size(theme.text(Text::Body))
+                        .max_w_full()
+                        .flex_shrink(1.)
                         .truncate()
                         .when(shadowed, |this| this.text_shadow(shadow)),
                     ),

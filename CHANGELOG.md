@@ -63,6 +63,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A long title or artist line in the fullscreen player ellipsizes inside
+  the panel instead of running off both edges of a portrait window.
 - Bottom sheets keep standing as sheets when a Quest panel is widened a
   little past square, instead of flipping into small anchored menus whose
   rows answer hover; a landscape phone too short for a popover gets sheets
