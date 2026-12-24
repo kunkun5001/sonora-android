@@ -53,7 +53,7 @@ use gpui::Decorations;
 use gpui::accesskit::Role;
 use gpui::prelude::*;
 use gpui::{
-    App, Corners, Div, Edges, Entity, Global, Hsla, Pixels, SharedString, Size, Window, div,
+    App, Corners, Div, Edges, Entity, Global, Hsla, Pixels, SharedString, Window, div,
     linear_color_stop, linear_gradient, px,
 };
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -115,26 +115,6 @@ pub(crate) fn foot_radius(window: &Window, cx: &App) -> Pixels {
 pub(crate) fn portrait(window: &Window) -> bool {
     let size = window.viewport_size();
     size.height > size.width
-}
-
-/// Whether the fullscreen player takes its wide layout, with the cover and
-/// title over a dock of controls, rather than the narrow one that keeps the
-/// player bar along the foot. Width alone misclassifies both ways: a
-/// landscape panel narrower than `Room::Wide` is still a landscape player,
-/// and a landscape phone wider than it is too short for the wide player's
-/// stack of title bar, cover, meta line and dock, which would crush the
-/// cover to its minimum and spill the column. So the wide player needs the
-/// height for that stack, and either a landscape shape or a portrait window
-/// at least `Room::Wide` across; a landscape window also needs `Room::Roomy`
-/// of width before its split column and panel fit side by side.
-pub(crate) fn fullscreen_wide(window: &Window) -> bool {
-    fullscreen_wide_size(window.viewport_size())
-}
-
-fn fullscreen_wide_size(size: Size<Pixels>) -> bool {
-    size.height >= Room::Snug.least()
-        && size.width >= Room::Roomy.least()
-        && (size.width >= size.height || Room::of(size.width).fits(Room::Wide))
 }
 
 pub(crate) fn section_label(key: &'static str, cx: &App) -> gpui::Stateful<Div> {
@@ -595,9 +575,7 @@ mod tests {
     use gpui::px;
     use state::PageWidth;
 
-    use gpui::Size;
-
-    use super::{SidebarResize, fullscreen_wide_size, page_fit};
+    use super::{SidebarResize, page_fit};
 
     #[test]
     fn the_grip_springs_across_each_midpoint_before_release() {
@@ -631,27 +609,6 @@ mod tests {
         assert_eq!(resize.panel, Some(full));
         resize.present(px(0.), px(0.), full);
         assert_eq!(resize.panel, None);
-    }
-
-    #[test]
-    fn the_fullscreen_player_is_wide_by_shape_and_height_not_width_alone() {
-        let wide = |width: f32, height: f32| {
-            fullscreen_wide_size(Size {
-                width: px(width),
-                height: px(height),
-            })
-        };
-        // A landscape panel under `Room::Wide` still takes the wide player.
-        assert!(wide(720., 540.));
-        assert!(wide(1024., 576.));
-        // A landscape phone is wide but too short for the wide player's stack.
-        assert!(!wide(914., 411.));
-        assert!(!wide(800., 360.));
-        // Portrait keeps its own terms: a phone is narrow, a tablet is wide.
-        assert!(!wide(411., 914.));
-        assert!(wide(800., 1280.));
-        // A small landscape window has no room for the split column either.
-        assert!(!wide(560., 430.));
     }
 
     #[test]
