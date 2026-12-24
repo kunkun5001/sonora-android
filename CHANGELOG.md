@@ -63,6 +63,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A sideways scroll over the queue panel or a menu sheet no longer
+  scrolls it vertically; both lists now restrict scrolling to their axis,
+  as the other scrollers already did.
 - The mini player answers taps and swipes again after a menu item is
   picked: picking closed the menu but left its escape watch armed, so
   the player kept leaving its taps to a menu that was no longer there.

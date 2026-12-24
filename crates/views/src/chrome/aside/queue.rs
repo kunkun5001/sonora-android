@@ -907,7 +907,7 @@ impl QueuePanel {
         // player bar is made of blank rows, which keeps the songs scrolling under it drawn.
         let under = (self.panel.bottom(cx) / cx.theme().metrics.list_row).ceil() as usize;
 
-        uniform_list(
+        let mut list = uniform_list(
             "queue-rows",
             sections.len() + under + TAIL_ROWS,
             cx.processor(move |_, range: Range<usize>, window, cx| {
@@ -989,7 +989,13 @@ impl QueuePanel {
                 }
                 rows
             }),
-        )
+        );
+        // A sideways scroll over the queue is not a vertical one: without
+        // the axis restriction the list turned horizontal deltas into
+        // vertical movement. `UniformList` is not a stateful element, so
+        // the style is set directly instead of through the builder.
+        list.style().restrict_scroll_to_axis = Some(true);
+        list
     }
 }
 

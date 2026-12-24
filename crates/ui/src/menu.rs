@@ -1430,6 +1430,7 @@ impl RenderOnce for Menu {
                     .min_h_0()
                     .flex_col()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(scrollbar.read(cx).scroll())
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
                         if event.delta.precise() {
