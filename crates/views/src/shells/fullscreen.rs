@@ -929,6 +929,10 @@ impl FullscreenView {
         // tracker hears presses meant for the arriving one; a pull starting
         // then would toggle straight back. Wait for the move to settle, as
         // the mini player's swipe does.
+        // A dialog over the player keeps its own presses too: the tracker
+        // hears a touch across the whole window in the capture phase, so
+        // without this it claimed every pinch on the members sheet as a
+        // pull and the sheet answered nothing until back closed it.
         portrait(window)
             && self.on_show
             && ShellSwap::global(cx).phase == Phase::Settled
@@ -937,6 +941,7 @@ impl FullscreenView {
             && !self.volume.held
             && !self.sessions.read(cx).open()
             && !CardMenu::open(cx)
+            && !ui::dialog_open()
     }
 
     /// Starts a pull at `position`, on the cover or the empty room around it. The title
