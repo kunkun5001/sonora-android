@@ -1,4 +1,8 @@
 use std::ffi::c_void;
+#[cfg(target_os = "ios")]
+use std::sync::Arc;
+#[cfg(target_os = "ios")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -24,6 +28,14 @@ pub struct Controls {
     /// reactivate the audio session only on a transition into playback.
     #[cfg(target_os = "ios")]
     playing: bool,
+    /// The same fact shared with the interruption observer, which runs on
+    /// a notification queue and cannot borrow these controls.
+    #[cfg(target_os = "ios")]
+    playing_shared: Arc<AtomicBool>,
+    /// The interruption and route-change observer tokens, kept so the
+    /// observations live as long as the controls do.
+    #[cfg(target_os = "ios")]
+    _session_observers: Vec<SessionObserver>,
     /// The display of the same Windows transport controls `souvlaki` drives. Souvlaki keeps the
     /// last cover when a track arrives without one, so it is cleared here.
     #[cfg(target_os = "windows")]
@@ -42,6 +54,10 @@ impl Controls {
             hwnd,
         };
         let mut controls = MediaControls::new(config).map_err(|error| anyhow!("{error:?}"))?;
+        #[cfg(target_os = "ios")]
+        let playing_shared = Arc::new(AtomicBool::new(false));
+        #[cfg(target_os = "ios")]
+        let session_observers = observe_audio_session(commands.clone(), &playing_shared);
         if let Err(error) = controls.attach(move |event| {
             // iOS deactivates the audio session while the app sits paused in
             // the background (and after an interruption). A control-center
@@ -62,6 +78,10 @@ impl Controls {
             controls,
             #[cfg(target_os = "ios")]
             playing: false,
+            #[cfg(target_os = "ios")]
+            playing_shared,
+            #[cfg(target_os = "ios")]
+            _session_observers: session_observers,
             #[cfg(target_os = "windows")]
             display: hwnd.and_then(|hwnd| match display(hwnd) {
                 Ok(display) => Some(display),
@@ -123,6 +143,7 @@ impl Controls {
                 reactivate_audio_session();
             }
             self.playing = playing;
+            self.playing_shared.store(playing, Ordering::Relaxed);
         }
     }
 
@@ -133,6 +154,120 @@ impl Controls {
     pub fn set_shuffle(&mut self, _on: bool) {}
 
     pub fn set_repeat(&mut self, _repeat: Repeat) {}
+}
+
+/// An `NSNotificationCenter` observer token, retained for its lifetime.
+#[cfg(target_os = "ios")]
+type SessionObserver =
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>;
+
+/// Watches the audio session for interruptions and route changes.
+///
+/// Another app starting playback (a video, say) interrupts the session:
+/// iOS silences this app and hands Now Playing to the other app, but
+/// nothing told the playback state, so the player still showed itself
+/// playing over a stopped stream and the control center had no Sonora to
+/// resume. Pausing on the interruption keeps the state honest, and when
+/// the interruption ends with the system's should-resume option the
+/// session is reactivated and playback resumes, which is also what takes
+/// Now Playing back. Without that option the track stays paused, ready
+/// for one press in the app instead of a pause-then-play. A route change
+/// that removes the output device (headphones unplugged) pauses the same
+/// way, without the automatic resume.
+#[cfg(target_os = "ios")]
+fn observe_audio_session(
+    commands: mpsc::UnboundedSender<Command>,
+    playing: &Arc<AtomicBool>,
+) -> Vec<SessionObserver> {
+    use std::ptr::NonNull;
+
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+
+    // AVAudioSessionInterruptionType: began / ended. The ended options
+    // carry AVAudioSessionInterruptionOptionShouldResume in bit 0.
+    const INTERRUPTION_BEGAN: usize = 0;
+    const INTERRUPTION_ENDED: usize = 1;
+    const SHOULD_RESUME: usize = 1;
+    // AVAudioSessionRouteChangeReasonOldDeviceUnavailable.
+    const OLD_DEVICE_UNAVAILABLE: usize = 2;
+
+    let resume = Arc::new(AtomicBool::new(false));
+    let center = NSNotificationCenter::defaultCenter();
+    let mut observers = Vec::new();
+
+    let block = {
+        let commands = commands.clone();
+        let playing = playing.clone();
+        let resume = resume.clone();
+        block2::RcBlock::new(move |notification: NonNull<NSNotification>| {
+            let Some(info) = (unsafe { notification.as_ref() }).userInfo() else {
+                return;
+            };
+            let kind = user_info_number(&info, "AVAudioSessionInterruptionTypeKey");
+            let options = user_info_number(&info, "AVAudioSessionInterruptionOptionKey");
+            log::info!("remote: audio session interruption type={kind:?} options={options:?}");
+            match kind {
+                Some(INTERRUPTION_BEGAN) => {
+                    if playing.load(Ordering::Relaxed) {
+                        resume.store(true, Ordering::Relaxed);
+                        commands.send(Command::Pause).ok();
+                    }
+                }
+                Some(INTERRUPTION_ENDED) => {
+                    let wanted = resume.swap(false, Ordering::Relaxed);
+                    if wanted && options.is_some_and(|options| options & SHOULD_RESUME != 0) {
+                        reactivate_audio_session();
+                        commands.send(Command::Play).ok();
+                    }
+                }
+                _ => {}
+            }
+        })
+    };
+    let name = NSString::from_str("AVAudioSessionInterruptionNotification");
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block)
+    });
+
+    let block = {
+        let playing = playing.clone();
+        block2::RcBlock::new(move |notification: NonNull<NSNotification>| {
+            let Some(info) = (unsafe { notification.as_ref() }).userInfo() else {
+                return;
+            };
+            let reason = user_info_number(&info, "AVAudioSessionRouteChangeReasonKey");
+            log::info!("remote: audio session route change reason={reason:?}");
+            if reason == Some(OLD_DEVICE_UNAVAILABLE) && playing.load(Ordering::Relaxed) {
+                resume.store(false, Ordering::Relaxed);
+                commands.send(Command::Pause).ok();
+            }
+        })
+    };
+    let name = NSString::from_str("AVAudioSessionRouteChangeNotification");
+    observers.push(unsafe {
+        center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block)
+    });
+
+    observers
+}
+
+/// Reads an `NSNumber` out of a notification's user info by its
+/// AVFoundation key name, which is the key's own string value.
+#[cfg(target_os = "ios")]
+fn user_info_number(info: &objc2_foundation::NSDictionary, key: &str) -> Option<usize> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSString;
+
+    let key = NSString::from_str(key);
+    unsafe {
+        let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
+        if value.is_null() {
+            return None;
+        }
+        let number: usize = msg_send![value, unsignedIntegerValue];
+        Some(number)
+    }
 }
 
 /// Reactivates the playback-category audio session the iOS entry point

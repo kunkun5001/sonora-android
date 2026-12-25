@@ -173,6 +173,18 @@ define_class!(
             }
         }
 
+        // A windowed host can change the safe area without resizing the
+        // view (its own chrome coming and going), and layout alone would
+        // not report that.
+        #[unsafe(method(safeAreaInsetsDidChange))]
+        fn safe_area_insets_did_change(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), safeAreaInsetsDidChange];
+            }
+            self.ivars()
+                .with_window(IosWindowState::handle_layout_change);
+        }
+
         #[unsafe(method(touchesBegan:withEvent:))]
         fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
             self.handle_touches(touches, event);
@@ -317,7 +329,6 @@ impl IosWindow {
     ) -> anyhow::Result<Self> {
         // Create the window on the main screen
         let screen = IosDisplay::main();
-        let screen_bounds = screen.bounds();
         let scale_factor = screen.scale();
 
         let main_thread = main_thread_marker().expect("UIKit requires the main thread");
@@ -326,9 +337,18 @@ impl IosWindow {
         let window_scene = window_scene.as_deref();
         let (window, screen_bounds_cg, scale) = if let Some(scene) = window_scene {
             let screen = scene.screen();
-            let bounds = screen.bounds();
             let window = UIWindow::initWithWindowScene(UIWindow::alloc(main_thread), scene);
-            window.setFrame(bounds);
+            // A scene window already carries the size the system gave it,
+            // which in a windowed host (LiveContainer's multitask mode, iPad
+            // split screen) is smaller than the screen. Forcing the screen
+            // bounds here made GPUI lay out for the full screen inside the
+            // smaller window, clipping the tab bar and mini player off the
+            // bottom until the host resized the window again.
+            let bounds = window.bounds();
+            let bounds = match (bounds.size.width > 0., bounds.size.height > 0.) {
+                (true, true) => bounds,
+                _ => screen.bounds(),
+            };
             (window, bounds, screen.scale())
         } else {
             let screen = UIScreen::mainScreen(main_thread);
@@ -423,6 +443,24 @@ impl IosWindow {
         // Make the window visible
         window.makeKeyAndVisible();
 
+        // Showing the window is when a windowed host settles its real size,
+        // which may be smaller than the frame the view was created with.
+        // Measure the view as it stands now, so the first GPUI frame already
+        // lays out inside the window on show instead of the full screen.
+        let shown = view.bounds();
+        let shown = match (shown.size.width > 0., shown.size.height > 0.) {
+            (true, true) => shown.size,
+            _ => screen_bounds_cg.size,
+        };
+        renderer.update_drawable_size(size(
+            DevicePixels((shown.width * scale) as i32),
+            DevicePixels((shown.height * scale) as i32),
+        ));
+        let shown_bounds = Bounds {
+            origin: Default::default(),
+            size: size(px(shown.width as f32), px(shown.height as f32)),
+        };
+
         // Create a hidden text input view for keyboard handling.
         // Uses our custom GPUITextInputView which implements UIKeyInput
         // so iOS actually routes keyboard text to us.
@@ -441,7 +479,7 @@ impl IosWindow {
             view_controller,
             view,
             text_input_view,
-            bounds: Cell::new(screen_bounds),
+            bounds: Cell::new(shown_bounds),
             scale_factor: Cell::new(scale_factor),
             input_handler: CallbackSlot::default(),
             request_frame_callback: CallbackSlot::default(),
@@ -484,6 +522,10 @@ impl IosWindow {
         self.text_input_view.set_window(window);
 
         self.state.register_keyboard_observers();
+        // Layout passes that ran before this registration found no window to
+        // report to, so a windowed host's real size could be missed until
+        // the next resize. Measure once now that reports can land.
+        self.state.handle_layout_change();
     }
 }
 
@@ -1096,6 +1138,10 @@ impl PlatformWindow for IosWindow {
 
     fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
         self.resize_callback.set(callback);
+        // The view may have settled at its windowed size before GPUI
+        // subscribed; report that size instead of leaving the first layout
+        // at the size the window was created with.
+        self.handle_layout_change();
     }
 
     fn on_moved(&self, callback: Box<dyn FnMut()>) {

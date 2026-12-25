@@ -64,9 +64,17 @@ objc2-core-foundation.workspace = true
 objc2-io-kit.workspace = true
 
 # Raw messages for the Now Playing playback rate and audio-session
-# reactivation the shared souvlaki path does not cover on iOS.
+# reactivation the shared souvlaki path does not cover on iOS, plus the
+# interruption and route-change observers that keep playback state honest
+# when another app takes the session.
 [target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
 objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSNotification",
+    "NSString",
+    "block2",
+] }
 
 [build-dependencies]
 embed.workspace = true
