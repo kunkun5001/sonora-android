@@ -504,6 +504,9 @@ impl RenderOnce for Modal {
                         // behind the scrim, and a tap meant to put the sheet
                         // away would land on the mini player under it.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // Scrolling over the scrim is the dialog's too: left to
+                        // chain, it would run the page behind the sheet.
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             // A page has no outside to click away to.
@@ -533,6 +536,11 @@ impl RenderOnce for Modal {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    // A scroll the panel's own lists cannot take stays the
+                    // panel's: chained on, it would run the page behind the
+                    // sheet, which is how the members sheet let the page
+                    // move under a finger resting in its empty room.
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(swallow_touch())
                     .when(page, |panel| {
                         panel
