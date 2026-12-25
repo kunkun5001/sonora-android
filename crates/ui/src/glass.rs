@@ -90,6 +90,19 @@ pub trait Glass: Styled + Sized {
             .backdrop_tint(tint, fill)
     }
 
+    /// Styles the portrait mini player and bottom tabs over a see-through window. The bar's
+    /// own surface mixes the backdrop towards a tint at the window's opacity, alpha included,
+    /// so over the page's clear ground most of the desktop would pass straight through the
+    /// mini player unblurred, past the artwork the blur is meant to frost. This ground keeps
+    /// most of the popover colour at full strength over the same blur instead, so what shows
+    /// through is the blurred page and only a little of whatever is outside the window.
+    fn portrait_bar_surface(self, cx: &App) -> Self {
+        let theme = cx.theme();
+        self.bg(theme.popover.opacity(0.85))
+            .backdrop_blur(BAR_BLUR)
+            .backdrop_saturate(BAR_SATURATION)
+    }
+
     /// Styles chrome pinned over a page's scrolling content, a table's head or a page's compact
     /// header. An opaque window takes a context menu's material, and a see-through one the
     /// player bar's, since the menu's would read solid there. The caller asks `blurring` first.

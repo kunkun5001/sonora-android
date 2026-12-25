@@ -66,6 +66,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- On a see-through window, the portrait mini player and bottom tabs keep
+  a frosted ground of their own, so the desktop no longer shows straight
+  through them past the page scrolling underneath.
 - A tap on the empty room between a bottom sheet's or dialog's rows no
   longer reaches the controls behind it, so it cannot seek the track
   under the sheet or move a slider hidden under the mix editor's footer.

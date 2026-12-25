@@ -1687,7 +1687,14 @@ impl PlayerBar {
         // ground a step lighter than the page when either is off.
         .when_else(
             transparent,
-            |this| this.bar_surface(cx).text_color(theme.popover_foreground),
+            |this| match portrait && theme.transparent {
+                // Over a see-through window the bar's tint would let the desktop
+                // straight through the mini player, past the page it frosts.
+                true => this
+                    .portrait_bar_surface(cx)
+                    .text_color(theme.popover_foreground),
+                false => this.bar_surface(cx).text_color(theme.popover_foreground),
+            },
             |this| match island || portrait {
                 true => this.bg(theme.popover).text_color(theme.popover_foreground),
                 false => this.bg(theme.sidebar),
