@@ -799,6 +799,29 @@ impl<O: Clone + PartialEq> Order<O> {
             .position(|entry| entry.uid == current.uid)
     }
 
+    /// Why the current track is in the order, or `None` while nothing plays.
+    pub fn current_kind(&self) -> Option<QueueKind> {
+        self.current.as_ref().map(|entry| entry.kind)
+    }
+
+    /// The next track in play order with where it was queued from and why, which
+    /// is what a join into it is judged by.
+    pub fn next_entry(&self) -> Option<(&Track, Option<&O>, QueueKind)> {
+        self.upcoming
+            .front()
+            .map(|entry| (entry.track.as_ref(), entry.origin.as_ref(), entry.kind))
+    }
+
+    /// The first playable track of the order with where it was queued from and
+    /// why: what a repeat-all wrap joins into once nothing is left ahead.
+    pub fn first_entry(&self) -> Option<(&Track, Option<&O>, QueueKind)> {
+        self.past
+            .iter()
+            .chain(self.current.iter())
+            .find(|entry| entry.track.playable)
+            .map(|entry| (entry.track.as_ref(), entry.origin.as_ref(), entry.kind))
+    }
+
     /// The full upcoming play order, including recommendations.
     pub fn upcoming(&self) -> impl ExactSizeIterator<Item = &Track> {
         self.upcoming.iter().map(|entry| entry.track.as_ref())
@@ -1648,11 +1671,7 @@ fn connect_entry<O>(entry: &Entry<O>) -> Option<QueuedTrack> {
         queued: entry.kind == QueueKind::Queued,
         suggested: entry.kind == QueueKind::Suggested,
         recommended: entry.recommended,
-        added_by: track
-            .meta
-            .added_by
-            .as_ref()
-            .map(|person| person.id.clone()),
+        added_by: track.meta.added_by.as_ref().map(|person| person.id.clone()),
         local,
     })
 }

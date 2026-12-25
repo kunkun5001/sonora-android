@@ -631,6 +631,10 @@ struct Visualizer {
 struct Playback {
     normalisation: bool,
     gapless: bool,
+    /// Whether every join crossfades, a pair with its own mix transition aside.
+    crossfade: bool,
+    /// How long that crossfade takes, in seconds.
+    crossfade_seconds: f32,
     sponsorblock: bool,
     /// Whether songs the streaming service marks as made by AI are taken out of the queue.
     skip_ai_music: bool,
@@ -1071,6 +1075,8 @@ impl Default for Playback {
         Self {
             normalisation: false,
             gapless: true,
+            crossfade: false,
+            crossfade_seconds: 5.0,
             sponsorblock: false,
             skip_ai_music: false,
             stream_quality: Quality::default().id().to_owned(),
@@ -1600,6 +1606,19 @@ impl AppSettings {
 
     pub fn gapless(&self) -> bool {
         self.values.playback.gapless
+    }
+
+    pub fn crossfade(&self) -> bool {
+        self.values.playback.crossfade
+    }
+
+    /// The always-on crossfade's length, held inside its bounds whatever a
+    /// hand-edited settings file says.
+    pub fn crossfade_seconds(&self) -> f32 {
+        self.values
+            .playback
+            .crossfade_seconds
+            .clamp(1.0, crate::MAX_FADE_SECONDS as f32)
     }
 
     pub fn sponsorblock(&self) -> bool {
@@ -2380,6 +2399,16 @@ impl AppSettings {
 
     pub fn set_gapless(&mut self, gapless: bool, cx: &mut Context<Self>) {
         self.values.playback.gapless = gapless;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_crossfade(&mut self, crossfade: bool, cx: &mut Context<Self>) {
+        self.values.playback.crossfade = crossfade;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_crossfade_seconds(&mut self, seconds: f32, cx: &mut Context<Self>) {
+        self.values.playback.crossfade_seconds = seconds.clamp(1.0, crate::MAX_FADE_SECONDS as f32);
         self.schedule_save(cx);
     }
 

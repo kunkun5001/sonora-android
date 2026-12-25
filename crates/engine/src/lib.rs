@@ -27,10 +27,11 @@ use futures::future::BoxFuture;
 use music::vault::Shelf;
 use music::{
     Ask, Encoding, Fraction, Normalisation, PlaybackConfig, PlaybackEvent, PlaybackEvents,
-    PlaybackFactory, Player, TrackId, TrackSignal, Tuning,
+    PlaybackFactory, Player, TrackId, TrackSignal, Transition, Tuning,
 };
 use sound::audio::{Chain, Volume};
 use sound::decode::Decoded;
+use sound::mix::{Converter, Fade, mix_into, ramp_in};
 use sound::sink::{Cue, Paced, packet, watch_for_output};
 use sound::spectrum::Spectrum;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -48,6 +49,10 @@ const TARGET_LUFS: f32 = -14.0;
 const REPLAYGAIN_LUFS: f32 = -18.0;
 /// The most normalisation may raise a track, about 12 dB, whatever headroom its peak claims.
 const BOOST_CAP: f32 = 4.0;
+/// How long the incoming track takes to reach full level after a transition
+/// whose own gain adjustment, or an outgoing track that ended inside the fade,
+/// left it below or above it.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// How loud a track is, as its source measured it. The engine compares this with
 /// `TARGET_LUFS` to decide the track's gain.
@@ -258,6 +263,9 @@ enum Command {
     Preload {
         id: TrackId,
         segue: bool,
+        /// How this track joins the current one when it follows it naturally, or
+        /// `None` for the gapless join. Only a segue carries one.
+        transition: Option<Transition>,
     },
     /// Take back the gapless join lined up behind the current track. A join the decoder has
     /// already crossed stays, and the load that follows replaces it.
@@ -294,11 +302,16 @@ enum Job<F: Fetch> {
         at: Duration,
         playing: bool,
     },
-    /// Line this track up behind the current one, for a gapless join.
+    /// Line this track up behind the current one, joined as `transition` says, or
+    /// gaplessly when there is none.
     Queue {
         id: TrackId,
         loaded: F::Loaded,
+        transition: Option<Transition>,
     },
+    /// Change how the lined-up track joins, as a setting changed after it was
+    /// lined up. A transition already mixing keeps the plan it started with.
+    Plan(Option<Transition>),
     /// Drop the track `Queue` lined up, so the current one ends with nothing after it.
     Unqueue,
     /// Drop whatever is decoding and hold the output silent. A load sends this before it waits
@@ -347,10 +360,20 @@ impl Player for Handle {
     }
 
     fn preload(&self, track_id: &TrackId, segue: bool) -> Result<()> {
+        self.preload_transition(track_id, segue, None)
+    }
+
+    fn preload_transition(
+        &self,
+        track_id: &TrackId,
+        segue: bool,
+        transition: Option<Transition>,
+    ) -> Result<()> {
         self.commands
             .send(Command::Preload {
                 id: track_id.clone(),
                 segue,
+                transition: segue.then_some(transition).flatten(),
             })
             .context("cannot reach the playback engine")
     }
@@ -459,6 +482,7 @@ struct Preload {
     id: TrackId,
     request: u64,
     segue: bool,
+    transition: Option<Transition>,
     _task: AbortOnDrop,
 }
 
@@ -470,10 +494,15 @@ impl Preload {
         sequence: &mut u64,
         id: TrackId,
         segue: bool,
+        transition: Option<Transition>,
         start: impl FnOnce(u64) -> tokio::task::AbortHandle,
     ) {
         if let Some(pending) = slot.as_mut().filter(|pending| pending.id == id) {
             pending.segue |= segue;
+            // a fetch ahead with no join in mind leaves a segue's plan as it is
+            if segue {
+                pending.transition = transition;
+            }
             return;
         }
         *slot = None;
@@ -482,14 +511,15 @@ impl Preload {
             id,
             request: *sequence,
             segue,
+            transition,
             _task: abort_on_drop(start(*sequence)),
         });
     }
 
     /// Accepts only the active request's completion, even if an older request used the same id.
-    fn finish(slot: &mut Option<Self>, request: u64) -> Option<bool> {
+    fn finish(slot: &mut Option<Self>, request: u64) -> Option<(bool, Option<Transition>)> {
         let pending = slot.take_if(|pending| pending.request == request)?;
-        Some(pending.segue)
+        Some((pending.segue, pending.transition))
     }
 }
 
@@ -609,7 +639,7 @@ async fn engine_loop<F: Fetch>(
     // A segue that arrived before the track it follows had even started decoding. Its `Queue`
     // has to wait for that track's `Play`, which clears whatever was queued behind the last
     // one, or the join is dropped before it can happen.
-    let mut waiting: Option<(TrackId, F::Loaded)> = None;
+    let mut waiting: Option<(TrackId, F::Loaded, Option<Transition>)> = None;
     // whether the listener wants sound. A play or pause during a fetch has to survive it, or
     // pressing play while a track loads would be forgotten by the time it arrives.
     let mut wanted = false;
@@ -729,7 +759,11 @@ async fn engine_loop<F: Fetch>(
                             }
                         }
                     }
-                    Command::Preload { id, segue } => {
+                    Command::Preload {
+                        id,
+                        segue,
+                        transition,
+                    } => {
                         if current.is_none() || current.as_ref() == Some(&id) {
                             continue;
                         }
@@ -743,21 +777,45 @@ async fn engine_loop<F: Fetch>(
                             // all in. A segue only has to line it up.
                             Some(loaded) => {
                                 preloading = None;
-                                if !segue || segued.as_ref() == Some(&id) {
+                                if !segue {
+                                    continue;
+                                }
+                                if segued.as_ref() == Some(&id) {
+                                    // lined up already; only how it joins may have changed
+                                    match &mut waiting {
+                                        Some((waiting_id, _, plan)) if *waiting_id == id => {
+                                            *plan = transition;
+                                        }
+                                        _ => {
+                                            jobs.send(Job::Plan(transition)).ok();
+                                        }
+                                    }
                                     continue;
                                 }
                                 segued = Some(id.clone());
                                 match inflight.is_some() {
-                                    true => waiting = Some((id, loaded)),
+                                    true => waiting = Some((id, loaded, transition)),
                                     false => {
-                                        jobs.send(Job::Queue { id, loaded }).ok();
+                                        jobs.send(Job::Queue {
+                                            id,
+                                            loaded,
+                                            transition,
+                                        })
+                                        .ok();
                                     }
                                 }
                             }
                             None => {
-                                Preload::request(&mut preloading, &mut preload_sequence, id.clone(), segue, |request| {
-                                    spawn(&fetch, id, ask, epoch, Some(request), &fetched)
-                                });
+                                Preload::request(
+                                    &mut preloading,
+                                    &mut preload_sequence,
+                                    id.clone(),
+                                    segue,
+                                    transition,
+                                    |request| {
+                                        spawn(&fetch, id, ask, epoch, Some(request), &fetched)
+                                    },
+                                );
                             }
                         }
                     }
@@ -766,6 +824,7 @@ async fn engine_loop<F: Fetch>(
                         waiting = None;
                         if let Some(pending) = preloading.as_mut() {
                             pending.segue = false;
+                            pending.transition = None;
                         }
                         jobs.send(Job::Unqueue).ok();
                     }
@@ -858,19 +917,29 @@ async fn engine_loop<F: Fetch>(
                 if current_load {
                     drop(inflight.take().map(DropGuard::dismiss));
                 }
-                let segue = match current_load {
-                    true => false,
+                let (segue, transition) = match current_load {
+                    true => (false, None),
                     false => {
-                        let Some(requested_segue) = preload.and_then(|request| Preload::finish(&mut preloading, request)) else {
+                        let Some(requested) =
+                            preload.and_then(|request| Preload::finish(&mut preloading, request))
+                        else {
                             continue;
                         };
-                        requested_segue
+                        requested
                     }
                 };
                 let loaded = match result {
                     Ok(loaded) => loaded,
                     Err(error) => {
                         log::warn!("playback: cannot load {}: {error:#}", logged(&id));
+                        if !current_load {
+                            // what was fetched ahead never arrived, so the app
+                            // may ask again rather than waiting on a join that
+                            // was never lined up
+                            events
+                                .send(PlaybackEvent::PreloadFailed { id: id.clone() })
+                                .ok();
+                        }
                         if current_load {
                             announcing = None;
                             let plan = error.downcast_ref::<music::Unsubscribed>().copied();
@@ -905,14 +974,19 @@ async fn engine_loop<F: Fetch>(
                 }
                 if segue {
                     segued = Some(id.clone());
-                    let held = (id.clone(), loaded.clone());
+                    let held = (id.clone(), loaded.clone(), transition);
                     match inflight.is_some() {
                         // The track this follows has not started decoding yet, and its `Play`
                         // will clear the queue. Hold the join back until then.
                         true => waiting = Some(held),
                         false => {
-                            let (id, loaded) = held;
-                            jobs.send(Job::Queue { id, loaded }).ok();
+                            let (id, loaded, transition) = held;
+                            jobs.send(Job::Queue {
+                                id,
+                                loaded,
+                                transition,
+                            })
+                            .ok();
                         }
                     }
                 }
@@ -1089,10 +1163,15 @@ fn discard_spoiled<F: Fetch>(fetch: &F, ahead: &mut Option<(TrackId, F::Loaded)>
 /// Hands the audio thread a join that was waiting for the track it follows to start.
 fn queue_segue<F: Fetch>(
     jobs: &std::sync::mpsc::Sender<Job<F>>,
-    waiting: &mut Option<(TrackId, F::Loaded)>,
+    waiting: &mut Option<(TrackId, F::Loaded, Option<Transition>)>,
 ) {
-    if let Some((id, loaded)) = waiting.take() {
-        jobs.send(Job::Queue { id, loaded }).ok();
+    if let Some((id, loaded, transition)) = waiting.take() {
+        jobs.send(Job::Queue {
+            id,
+            loaded,
+            transition,
+        })
+        .ok();
     }
 }
 
@@ -1141,6 +1220,18 @@ struct Playing<F: Fetch> {
     /// Where in the track decoding started: the open, or the last seek.
     base: Duration,
 
+    /// Where the decoder opened, which with `decoded` says how far it has got.
+    /// Kept apart from `base`, which a transition moves to where the track takes
+    /// over from the one before it.
+    start: Duration,
+
+    /// Frames pulled from the decoder since it opened, at the source's rate.
+    decoded: u64,
+
+    /// How long the track is, when the fetch learned it. A transition needs it to
+    /// know when the end is a fade away; without it the join stays gapless.
+    length: Option<Duration>,
+
     /// Samples queued before this track's first one. On a gapless join the one before it is
     /// still being heard, so its own position only starts once the count passes this. The end
     /// of that one may still be in the resampler then, so this counts what it will add too.
@@ -1149,6 +1240,11 @@ struct Playing<F: Fetch> {
     /// The track's normalisation gain, applied to every sample as it is decoded. Each track
     /// carries its own, so a gapless join changes it on the first sample of the next one.
     gain: f32,
+
+    /// A gain ramp still owed after a transition whose outgoing track ended
+    /// early: the gain it left this track at, frames of ramp done, and frames
+    /// the ramp lasts.
+    fade_in: Option<(f32, u64, u64)>,
 }
 
 impl<F: Fetch> Playing<F> {
@@ -1163,8 +1259,26 @@ impl<F: Fetch> Playing<F> {
         normalise: bool,
         events: &UnboundedSender<PlaybackEvent>,
     ) -> Option<Self> {
+        Self::open_announcing(fetch, id, loaded, at, offset, normalise, events, true)
+    }
+
+    /// [`open`](Self::open), optionally without the `Signal` event. A transition
+    /// opens the next track while the current one is still heard, and its signal
+    /// is announced when it takes over instead.
+    #[allow(clippy::too_many_arguments)]
+    fn open_announcing(
+        fetch: &F,
+        id: &TrackId,
+        loaded: F::Loaded,
+        at: Duration,
+        offset: u64,
+        normalise: bool,
+        events: &UnboundedSender<PlaybackEvent>,
+        announce: bool,
+    ) -> Option<Self> {
         let (source, base) = fetch.open_near(id, &loaded, at)?;
         let gain = normalisation(normalise, fetch.loudness(&loaded));
+        let length = fetch.length(&loaded);
         let (channels, rate) = (source.channels(), source.sample_rate());
         let playing = Self {
             id: id.clone(),
@@ -1173,10 +1287,16 @@ impl<F: Fetch> Playing<F> {
             loaded,
             source,
             base,
+            start: base,
+            decoded: 0,
+            length,
             offset,
             gain,
+            fade_in: None,
         };
-        playing.announce(fetch, normalise, events);
+        if announce {
+            playing.announce(fetch, normalise, events);
+        }
         Some(playing)
     }
 
@@ -1222,7 +1342,18 @@ impl<F: Fetch> Playing<F> {
     fn take(&mut self, frames: usize, samples: Vec<f32>) -> Option<Vec<f32>> {
         let wanted = self.samples(frames);
         let samples = self.source.take(wanted, self.gain, samples);
+        self.decoded += (samples.len() / usize::from(self.channels).max(1)) as u64;
         (!samples.is_empty()).then_some(samples)
+    }
+
+    /// Frames the decoder has left, from the length the fetch reported. `None`
+    /// when no length is known, and the estimate can be off by whatever the
+    /// reported length is off by, so a transition treats it as a guide and the
+    /// decoder running out as the truth.
+    fn remaining(&self) -> Option<u64> {
+        let length = self.length?;
+        let total = length.saturating_sub(self.start).as_secs_f64() * f64::from(self.rate.max(1));
+        Some((total as u64).saturating_sub(self.decoded))
     }
 }
 
@@ -1276,8 +1407,266 @@ impl Heard {
 struct Join<F: Fetch> {
     ended: TrackId,
     loaded: F::Loaded,
-    next: Option<(TrackId, Option<Duration>)>,
+    /// The track that follows, how long it is, and where in it the join
+    /// lands: a mixed join or a start offset lands part-way in, not at zero.
+    next: Option<(TrackId, Option<Duration>, Duration)>,
     at: u64,
+}
+
+/// A transition in progress: the next track decoding alongside the current one,
+/// mixed into its packets under an envelope. Frames are counted at the current
+/// track's rate, which is what the mixed packets are written at; the incoming
+/// track is converted to that rate when its own differs.
+struct Mixing<F: Fetch> {
+    incoming: Playing<F>,
+    /// Rate conversion for the incoming track, when its rate is not the current
+    /// track's. `None` mixes its samples as they decode.
+    converter: Option<Converter>,
+    /// Converted audio held over from a pull that returned more than a chunk
+    /// needed, in `pending_channels`.
+    pending: Vec<f32>,
+    pending_channels: u16,
+    /// The incoming decoder ran out, so what is pending is all that is left.
+    incoming_done: bool,
+    /// How long the fade is, in frames at the current track's rate.
+    total: u64,
+    /// Frames of the fade already mixed and queued.
+    done: u64,
+    /// The plan this transition is mixing by, kept so a seek can line the
+    /// incoming track up again under the same plan.
+    plan: Transition,
+    /// Where the outgoing track stands where the fade starts sounding, and
+    /// where the incoming one is heard from there, for the `MixStarted`
+    /// event the app shows the incoming track by.
+    from_at: Duration,
+    to_at: Duration,
+}
+
+impl<F: Fetch> Mixing<F> {
+    /// The incoming track's next `frames` frames at the current track's rate,
+    /// with the channel count they are in. Fewer than asked means the incoming
+    /// track ended; none at all means it has nothing left.
+    fn incoming_frames(&mut self, frames: usize, buffer: Vec<f32>) -> (Vec<f32>, u16) {
+        if !self.pending.is_empty() {
+            let channels = self.pending_channels.max(1);
+            let take = (frames * usize::from(channels)).min(self.pending.len());
+            let samples: Vec<f32> = self.pending.drain(..take).collect();
+            return (samples, channels);
+        }
+        let Some(converter) = &mut self.converter else {
+            return match self.incoming.take(frames, buffer) {
+                Some(samples) => (samples, self.incoming.channels),
+                None => {
+                    self.incoming_done = true;
+                    (Vec::new(), self.incoming.channels)
+                }
+            };
+        };
+        // The converter holds audio back, so feed it until a chunk is ready. What
+        // it holds is let out by `finish` when the transition ends, so feeding
+        // ahead skips nothing.
+        let pulled = loop {
+            if let Some(samples) = converter.pull(frames) {
+                break Some((samples, converter.channels()));
+            }
+            if self.incoming_done {
+                self.pending = converter.finish();
+                self.pending_channels = converter.channels();
+                break None;
+            }
+            match self.incoming.take(CHUNK, Vec::new()) {
+                Some(samples) => {
+                    converter.push(&samples, self.incoming.channels, self.incoming.rate)
+                }
+                None => self.incoming_done = true,
+            }
+        };
+        match pulled {
+            Some(pulled) => pulled,
+            None => self.incoming_frames(frames, buffer),
+        }
+    }
+}
+
+/// The linear gain a decibel adjustment stands for.
+fn gain_of(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// Starts a transition into the track lined up behind `current` when its end is
+/// a fade and a trim away, or answers `None` and leaves the gapless join to
+/// happen as before: no plan lined up with the track, no length known, the end
+/// not near yet, the lined-up track spoiled or unopenable, or no converter for
+/// its rate. The plan was judged when the track was lined up; this only checks
+/// the timing, so a fetch that landed too late falls back to the ordinary join
+/// and the sound never stops for a fade that could not start.
+fn maybe_start_transition<F: Fetch>(
+    fetch: &F,
+    current: &Playing<F>,
+    queued: &mut Option<(TrackId, F::Loaded, Option<Transition>)>,
+    normalise: bool,
+    events: &UnboundedSender<PlaybackEvent>,
+) -> Option<Mixing<F>> {
+    let (_, _, Some(plan)) = queued.as_ref()? else {
+        return None;
+    };
+    let plan = *plan;
+    let remaining = current.remaining()?;
+    let rate = f64::from(current.rate.max(1));
+    let fade = (plan.fade.as_secs_f64() * rate) as u64;
+    let trim = (plan.end_trim.as_secs_f64() * rate) as u64;
+    if remaining == 0 || remaining > fade + trim {
+        return None;
+    }
+    let (id, loaded, _) = queued.take()?;
+    if fetch.spoiled(&loaded) {
+        // what was fetched ahead broke, so it goes back to the app to fetch
+        // again while there is still time, rather than sitting lined up
+        // behind a join that can never mix
+        events.send(PlaybackEvent::PreloadFailed { id }).ok();
+        return None;
+    }
+    let incoming = Playing::open_announcing(
+        fetch,
+        &id,
+        loaded.clone(),
+        plan.start_offset,
+        0,
+        normalise,
+        events,
+        false,
+    );
+    let Some(incoming) = incoming else {
+        *queued = Some((id, loaded, Some(plan)));
+        return None;
+    };
+    let mut total = fade.min(remaining);
+    if let Some(length) = incoming.length {
+        let left = length.saturating_sub(incoming.base);
+        total = total.min((left.as_secs_f64() * rate) as u64);
+    }
+    // a fade the incoming track is too short to hold, or that the outgoing one
+    // has already run past, joins gaplessly instead; a zero fade is a plain cut
+    // at the trim, which is a plan worth carrying out as it stands. An incoming
+    // track started at its own end has nothing to fade in however long the
+    // fade stands, so it cuts where the fade would have begun and ends at
+    // once, rather than being opened again on every chunk until the outgoing
+    // track runs out and the trim is lost with it
+    let incoming_empty = incoming
+        .length
+        .is_some_and(|length| incoming.base >= length);
+    if total == 0 && !plan.fade.is_zero() && !incoming_empty {
+        *queued = Some((incoming.id, incoming.loaded, Some(plan)));
+        return None;
+    }
+    let converter = match incoming.rate == current.rate {
+        true => None,
+        false => match Converter::new(current.rate) {
+            Some(converter) => Some(converter),
+            None => {
+                *queued = Some((incoming.id, incoming.loaded, Some(plan)));
+                return None;
+            }
+        },
+    };
+    log::info!(
+        "playback: transition {} -> {} over {:.1}s",
+        logged(&current.id),
+        logged(&incoming.id),
+        total as f64 / rate
+    );
+    let from_at = current.length.map_or(Duration::ZERO, |length| {
+        length.saturating_sub(Duration::from_secs_f64(remaining as f64 / rate))
+    });
+    let to_at = incoming.base;
+    Some(Mixing {
+        incoming,
+        converter,
+        pending: Vec::new(),
+        pending_channels: 2,
+        incoming_done: false,
+        total,
+        done: 0,
+        plan,
+        from_at,
+        to_at,
+    })
+}
+
+/// Ends a transition: the incoming track takes over, its converter tail is
+/// queued ahead of its own packets so nothing fed into the converter is
+/// skipped, and the join is reported where the incoming track starts playing
+/// alone, as a gapless join is. A fade cut short by the outgoing track ending
+/// early leaves the incoming one a gain ramp back to full.
+#[allow(clippy::too_many_arguments)]
+fn complete_transition<F: Fetch>(
+    fetch: &F,
+    current: &mut Option<Playing<F>>,
+    transition: &mut Option<Mixing<F>>,
+    joining: &mut Option<Join<F>>,
+    written: &mut u64,
+    paced: &mut Paced,
+    normalise: bool,
+    events: &UnboundedSender<PlaybackEvent>,
+) -> Result<(), sound::sink::Gone> {
+    let Some(mut held) = transition.take() else {
+        return Ok(());
+    };
+    let Some(ended) = current.take() else {
+        return Ok(());
+    };
+    let at = *written + paced.held_back() as u64;
+    let mut tail = std::mem::take(&mut held.pending);
+    let mut tail_channels = held.pending_channels;
+    if let Some(converter) = &mut held.converter {
+        if tail.is_empty() {
+            tail_channels = converter.channels();
+        }
+        tail.extend(converter.finish());
+    }
+    let mut incoming = held.incoming;
+    // the level the fade left the incoming track at: its envelope share times
+    // its own adjustment, or the adjustment alone after a zero-fade cut. It
+    // settles back to full level rather than stepping there.
+    let to_gain = gain_of(held.plan.to_gain_db);
+    let left_at = match held.total {
+        0 => to_gain,
+        total => held.plan.curve.gains(held.done as f32 / total as f32).1 * to_gain,
+    };
+    if (left_at - 1.0).abs() > f32::EPSILON {
+        let settle = (SETTLE.as_secs_f64() * f64::from(ended.rate.max(1))) as u64;
+        incoming.fade_in = Some((left_at, 0, settle.max(1)));
+    }
+    if !tail.is_empty() {
+        if let Some((gain, start, total)) = incoming.fade_in {
+            let frames = (tail.len() / usize::from(tail_channels).max(1)) as u64;
+            ramp_in(&mut tail, tail_channels, gain, start, total);
+            incoming.fade_in = match start + frames >= total {
+                true => None,
+                false => Some((gain, start + frames, total)),
+            };
+        }
+        if let Some(chunk) = packet(tail, tail_channels, ended.rate) {
+            *written += paced.write(chunk)? as u64;
+        }
+    }
+    incoming.base =
+        incoming.base + Duration::from_secs_f64(held.done as f64 / f64::from(ended.rate.max(1)));
+    incoming.offset = at;
+    let next = Some((
+        incoming.id.clone(),
+        fetch.length(&incoming.loaded),
+        incoming.base,
+    ));
+    incoming.announce(fetch, normalise, events);
+    *joining = Some(Join {
+        ended: ended.id,
+        loaded: ended.loaded,
+        next,
+        at,
+    });
+    *current = Some(incoming);
+    Ok(())
 }
 
 /// Decodes and writes until told otherwise. Every wait here is on the queue draining or on a
@@ -1312,7 +1701,12 @@ fn audio_loop<F: Fetch>(
     let mut current: Option<Playing<F>> = None;
     let mut written = 0u64;
     let mut joining: Option<Join<F>> = None;
-    let mut queued: Option<(TrackId, F::Loaded)> = None;
+    let mut queued: Option<(TrackId, F::Loaded, Option<Transition>)> = None;
+    let mut transition: Option<Mixing<F>> = None;
+    // A fade the decoder has begun but the output has not reached: the
+    // `MixStarted` event and the sample count it sounds at, held the way a
+    // join's events are, so the player switches where the fade is heard.
+    let mut mix_announce: Option<(u64, PlaybackEvent)> = None;
     let mut playing = false;
     let mut reported_at = Instant::now();
     // The job found behind a run of seeks, which goes next.
@@ -1351,6 +1745,13 @@ fn audio_loop<F: Fetch>(
             other => other,
         });
 
+        if let Some((at, _)) = &mix_announce
+            && cue.played() >= *at
+        {
+            let (_, event) = mix_announce.take().unwrap_or_else(|| unreachable!());
+            events.send(event).ok();
+        }
+
         if let Some(join) = &joining
             && cue.played() >= join.at
         {
@@ -1358,22 +1759,19 @@ fn audio_loop<F: Fetch>(
             joins
                 .send(Joined {
                     ended: ended.clone(),
-                    next: next.as_ref().map(|(id, _)| id.clone()),
+                    next: next.as_ref().map(|(id, _, _)| id.clone()),
                 })
                 .ok();
             events.send(PlaybackEvent::Ended { id: Some(ended) }).ok();
             heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
             match next {
-                Some((id, duration)) => {
+                Some((id, duration, at)) => {
                     if let Some(following) = &current {
                         paced.follow_rate(following.rate);
                     }
                     announce_length(&events, &id, duration);
                     events
-                        .send(PlaybackEvent::Playing {
-                            id: Some(id),
-                            at: Duration::ZERO,
-                        })
+                        .send(PlaybackEvent::Playing { id: Some(id), at })
                         .ok();
                 }
                 None => playing = false,
@@ -1405,6 +1803,8 @@ fn audio_loop<F: Fetch>(
                 } => {
                     queued = None;
                     joining = None;
+                    transition = None;
+                    mix_announce = None;
                     written = 0;
                     current = Playing::open(fetch.as_ref(), &id, loaded, at, 0, normalise, &events);
                     heard.set(current.as_ref().map(|held| held.mark(paced.rate())));
@@ -1432,35 +1832,59 @@ fn audio_loop<F: Fetch>(
                 }
                 // The decoder already crossed onto this track, which an unline that came too
                 // late to stop the join can line up a second time.
-                Job::Queue { id, .. } if current.as_ref().is_some_and(|held| held.id == id) => {}
+                Job::Queue { id, .. }
+                    if current.as_ref().is_some_and(|held| held.id == id)
+                        || transition
+                            .as_ref()
+                            .is_some_and(|held| held.incoming.id == id) => {}
+
                 // The decoder ran out with nothing behind it while the end is still queued, as
                 // after a seek into the last seconds. The track lined up late still follows it on
                 // the sample, since the join has not been heard yet.
-                Job::Queue { id, loaded } => match &mut joining {
+                Job::Queue {
+                    id,
+                    loaded,
+                    transition: plan,
+                } => match &mut joining {
                     Some(join)
                         if current.is_none() && join.next.is_none() && !fetch.spoiled(&loaded) =>
                     {
+                        // too late to mix, but the plan's start offset still stands
                         let duration = fetch.length(&loaded);
                         current = Playing::open(
                             fetch.as_ref(),
                             &id,
                             loaded,
-                            Duration::ZERO,
+                            plan.map_or(Duration::ZERO, |plan| plan.start_offset),
                             written,
                             normalise,
                             &events,
                         );
-                        if current.is_some() {
-                            join.next = Some((id, duration));
+                        if let Some(opened) = &current {
+                            join.next = Some((id, duration, opened.base));
                         }
                     }
-                    _ => queued = Some((id, loaded)),
+                    _ => queued = Some((id, loaded, plan)),
                 },
-                Job::Unqueue => queued = None,
+                Job::Plan(plan) => {
+                    if let Some((_, _, held)) = &mut queued {
+                        *held = plan;
+                    }
+                }
+                // Taking the lined-up track back mid-transition drops the incoming
+                // side: what is already queued still fades, then the current track
+                // carries on alone and ends with nothing after it.
+                Job::Unqueue => {
+                    queued = None;
+                    transition = None;
+                    mix_announce = None;
+                }
                 Job::Stop => {
                     current = None;
                     queued = None;
                     joining = None;
+                    transition = None;
+                    mix_announce = None;
                     heard.set(None);
                     written = 0;
                     playing = false;
@@ -1495,12 +1919,13 @@ fn audio_loop<F: Fetch>(
                     }
                 }
                 Job::Seek(position) if joining.is_some() => {
+                    mix_announce = None;
                     // The decoder has run past the end of the track still being heard, onto the
                     // one queued behind it or onto nothing. The seek is in the heard track, so
                     // that track reopens and the next one goes back in the queue.
                     let Some(join) = joining.take() else { continue };
                     if let Some(next) = current.take() {
-                        queued = Some((next.id, next.loaded));
+                        queued = Some((next.id, next.loaded, None));
                     }
                     current = Playing::open(
                         fetch.as_ref(),
@@ -1526,6 +1951,14 @@ fn audio_loop<F: Fetch>(
                     cue.arm();
                 }
                 Job::Seek(position) => {
+                    mix_announce = None;
+                    // A seek abandons the transition and lines the incoming track
+                    // up again, so it can fade in at the new end instead.
+                    if let Some(held) = transition.take()
+                        && queued.is_none()
+                    {
+                        queued = Some((held.incoming.id, held.incoming.loaded, Some(held.plan)));
+                    }
                     let Some(held) = &mut current else { continue };
                     match fetch.reopen_to_seek() {
                         // A second decoder over the same download. Whatever is lined up behind
@@ -1562,6 +1995,8 @@ fn audio_loop<F: Fetch>(
                                 log::warn!("playback: cannot seek {}: {error}", held.id);
                             }
                             held.base = position;
+                            held.start = position;
+                            held.decoded = 0;
                             held.offset = 0;
                         }
                     }
@@ -1577,18 +2012,93 @@ fn audio_loop<F: Fetch>(
                         held.gain = normalisation(on, fetch.loudness(&held.loaded));
                         held.announce(fetch.as_ref(), on, &events);
                     }
+                    if let Some(held) = &mut transition {
+                        held.incoming.gain =
+                            normalisation(on, fetch.loudness(&held.incoming.loaded));
+                    }
                 }
             }
             continue;
         }
 
-        let Some(held) = &mut current else { continue };
-        if idle {
+        if current.is_none() || idle {
             continue;
         }
+        if transition.is_none()
+            && joining.is_none()
+            && let Some(held) = current.as_ref()
+        {
+            transition =
+                maybe_start_transition(fetch.as_ref(), held, &mut queued, normalise, &events);
+            if let Some(mixing) = &transition {
+                // the fade sounds where the queue has got to, a few seconds
+                // behind the decoder; the event waits for that sample
+                mix_announce = Some((
+                    written + paced.held_back() as u64,
+                    PlaybackEvent::MixStarted {
+                        from: held.id.clone(),
+                        to: mixing.incoming.id.clone(),
+                        at: mixing.to_at,
+                        from_at: mixing.from_at,
+                        fade: Duration::from_secs_f64(
+                            mixing.total as f64 / f64::from(held.rate.max(1)),
+                        ),
+                    },
+                ));
+            }
+        }
 
-        let buffer = paced.buffer(held.samples(CHUNK));
-        let Some(samples) = held.take(CHUNK, buffer) else {
+        if transition.as_ref().is_some_and(|held| held.total == 0)
+            && complete_transition(
+                fetch.as_ref(),
+                &mut current,
+                &mut transition,
+                &mut joining,
+                &mut written,
+                &mut paced,
+                normalise,
+                &events,
+            )
+            .is_err()
+        {
+            return;
+        }
+
+        let (channels, rate) = {
+            let held = current.as_ref().unwrap_or_else(|| unreachable!());
+            (held.channels, held.rate)
+        };
+        // A mixed chunk stops at the fade's end, so the outgoing track is cut
+        // where the envelope reaches zero rather than a chunk past it.
+        let wanted = match &transition {
+            Some(held) => CHUNK.min((held.total - held.done).max(1) as usize),
+            None => CHUNK,
+        };
+        let buffer = paced.buffer(wanted * usize::from(channels).max(1));
+        let taken = current
+            .as_mut()
+            .unwrap_or_else(|| unreachable!())
+            .take(wanted, buffer);
+        let Some(mut samples) = taken else {
+            if transition.is_some() {
+                // The outgoing track ended inside the fade: the incoming one
+                // takes over from here, ramped back to full gain.
+                if complete_transition(
+                    fetch.as_ref(),
+                    &mut current,
+                    &mut transition,
+                    &mut joining,
+                    &mut written,
+                    &mut paced,
+                    normalise,
+                    &events,
+                )
+                .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             // the decoder is done, but its last samples are still queued
             let Some(Playing {
                 id: ended, loaded, ..
@@ -1598,19 +2108,23 @@ fn audio_loop<F: Fetch>(
             };
             // A queued track that broke would only play the part it holds, so the track ahead
             // ends without a join and the load that follows fetches it again.
-            let next = queued.take().filter(|(_, loaded)| !fetch.spoiled(loaded));
-            let next = next.and_then(|(id, loaded)| {
+            let next = queued
+                .take()
+                .filter(|(_, loaded, _)| !fetch.spoiled(loaded));
+            let next = next.and_then(|(id, loaded, plan)| {
+                // a transition that never started, as when the fetch landed after
+                // the fade should have begun, still opens at its start offset
                 let duration = fetch.length(&loaded);
                 current = Playing::open(
                     fetch.as_ref(),
                     &id,
                     loaded,
-                    Duration::ZERO,
+                    plan.map_or(Duration::ZERO, |plan| plan.start_offset),
                     0,
                     normalise,
                     &events,
                 );
-                current.as_ref().map(|_| (id, duration))
+                current.as_ref().map(|opened| (id, duration, opened.base))
             });
             // A track that follows is written straight in behind this one, so the resampler
             // carries on across the join, as one signal at the same format or a new span at
@@ -1636,12 +2150,77 @@ fn audio_loop<F: Fetch>(
             continue;
         };
 
-        let Some(chunk) = packet(samples, held.channels, held.rate) else {
+        let frames = samples.len() / usize::from(channels).max(1);
+        match &mut transition {
+            Some(held) => {
+                let buffer = paced.buffer(frames * 2);
+                let (incoming, incoming_channels) = held.incoming_frames(frames, buffer);
+                match incoming.is_empty() {
+                    // The incoming track ran out inside the fade. The current
+                    // one carries on alone rather than being cut for a track
+                    // that is already over.
+                    true => {
+                        transition = None;
+                        // a fade that never sounded is never announced; one
+                        // already heard keeps its announcement, and the end
+                        // of the current track settles the display
+                        mix_announce = None;
+                    }
+                    false => {
+                        mix_into(
+                            &mut samples,
+                            channels,
+                            &incoming,
+                            incoming_channels,
+                            Fade {
+                                start_frame: held.done,
+                                total_frames: held.total,
+                                curve: held.plan.curve,
+                                from_gain: gain_of(held.plan.from_gain_db),
+                                to_gain: gain_of(held.plan.to_gain_db),
+                            },
+                        );
+                        held.done += frames as u64;
+                    }
+                }
+            }
+            None => {
+                if let Some(held) = &mut current
+                    && let Some((gain, start, total)) = held.fade_in
+                {
+                    ramp_in(&mut samples, channels, gain, start, total);
+                    held.fade_in = match start + frames as u64 >= total {
+                        true => None,
+                        false => Some((gain, start + frames as u64, total)),
+                    };
+                }
+            }
+        }
+
+        let Some(chunk) = packet(samples, channels, rate) else {
             continue;
         };
         match paced.write(chunk) {
             Ok(queued) => written += queued as u64,
             Err(_) => return,
+        }
+        // The fade is done, or the outgoing track ended inside this chunk.
+        if transition
+            .as_ref()
+            .is_some_and(|held| held.done >= held.total || frames < wanted)
+            && complete_transition(
+                fetch.as_ref(),
+                &mut current,
+                &mut transition,
+                &mut joining,
+                &mut written,
+                &mut paced,
+                normalise,
+                &events,
+            )
+            .is_err()
+        {
+            return;
         }
     }
 }
@@ -1987,6 +2566,7 @@ mod tests {
             &mut sequence,
             TrackId::from("one"),
             false,
+            None,
             |_| first,
         );
         let (next, next_dropped) = pending_load();
@@ -1995,6 +2575,7 @@ mod tests {
             &mut sequence,
             TrackId::from("two"),
             false,
+            None,
             |_| next,
         );
         assert!(
@@ -2022,12 +2603,20 @@ mod tests {
             &mut sequence,
             TrackId::from("one"),
             false,
+            None,
             |_| task,
         );
-        Preload::request(&mut slot, &mut sequence, TrackId::from("one"), true, |_| {
-            panic!("load restarted")
-        });
+        let plan = Transition::crossfade(Duration::from_secs(5));
+        Preload::request(
+            &mut slot,
+            &mut sequence,
+            TrackId::from("one"),
+            true,
+            Some(plan),
+            |_| panic!("load restarted"),
+        );
         assert!(slot.as_ref().unwrap().segue);
+        assert_eq!(slot.as_ref().unwrap().transition, Some(plan));
         drop(slot);
         assert!(
             tokio::time::timeout(Duration::from_secs(1), dropped)
@@ -2042,18 +2631,33 @@ mod tests {
         let mut slot = None;
         let mut sequence = 0;
         let (first, _) = pending_load();
-        Preload::request(&mut slot, &mut sequence, TrackId::from("a"), false, |_| {
-            first
-        });
+        Preload::request(
+            &mut slot,
+            &mut sequence,
+            TrackId::from("a"),
+            false,
+            None,
+            |_| first,
+        );
         let stale = slot.as_ref().unwrap().request;
         let (second, _) = pending_load();
-        Preload::request(&mut slot, &mut sequence, TrackId::from("b"), false, |_| {
-            second
-        });
+        Preload::request(
+            &mut slot,
+            &mut sequence,
+            TrackId::from("b"),
+            false,
+            None,
+            |_| second,
+        );
         let (replacement, mut dropped) = pending_load();
-        Preload::request(&mut slot, &mut sequence, TrackId::from("a"), true, |_| {
-            replacement
-        });
+        Preload::request(
+            &mut slot,
+            &mut sequence,
+            TrackId::from("a"),
+            true,
+            None,
+            |_| replacement,
+        );
         let active = slot.as_ref().unwrap().request;
         assert_ne!(active, stale);
         assert_eq!(Preload::finish(&mut slot, stale), None);
@@ -2063,7 +2667,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(Preload::finish(&mut slot, active), Some(true));
+        assert_eq!(Preload::finish(&mut slot, active), Some((true, None)));
         assert!(
             tokio::time::timeout(Duration::from_secs(1), dropped)
                 .await

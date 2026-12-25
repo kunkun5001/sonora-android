@@ -26,6 +26,9 @@ const SLEEP_MIN_MINUTES: u64 = 1;
 const SLEEP_MAX_MINUTES: u64 = 120;
 const SLEEP_MAGNETS: [u64; 4] = [15, 30, 45, 60];
 const SLEEP_MAGNET_WEIGHT: usize = 4;
+/// The shortest always-on crossfade the slider sets, in seconds. The longest is
+/// the mix transition fade cap.
+const CROSSFADE_MIN_SECONDS: f32 = 1.;
 /// The slot at the far right of the slider, end of track. Off is slot 0 and every minute
 /// between takes one slot, or `SLEEP_MAGNET_WEIGHT` for a magnet.
 const SLEEP_LAST: usize = (SLEEP_MAX_MINUTES - SLEEP_MIN_MINUTES + 1) as usize
@@ -36,7 +39,12 @@ impl SettingsView {
     pub(super) fn playback_groups(&self, cx: &App) -> Vec<Group> {
         let session = self.session.read(cx);
         let features = session.features_of(Shelf::Streaming);
-        let mut playing = vec![Slot::Normalisation, Slot::Gapless];
+        let mut playing = vec![
+            Slot::Normalisation,
+            Slot::Gapless,
+            Slot::Crossfade,
+            Slot::CrossfadeSeconds,
+        ];
         if features.has::<dyn SkipSegments>() {
             playing.push(Slot::SponsorBlock);
         }
@@ -98,6 +106,79 @@ impl SettingsView {
             })),
         )
         .into_any_element()
+    }
+
+    pub(super) fn crossfade_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.playback.read(cx).crossfade();
+
+        Row::switch(
+            t!("settings-crossfade"),
+            Switch::new("crossfade", on).on_click(cx.listener(move |this, _, _, cx| {
+                this.playback
+                    .update(cx, |playback, cx| playback.set_crossfade(!on, cx));
+            })),
+        )
+        .into_any_element()
+    }
+
+    /// How long the always-on crossfade takes, as a slider with the seconds
+    /// beside it. The label follows a drag at once, and the length changes when
+    /// the drag lets go.
+    pub(super) fn crossfade_seconds_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.theme();
+        let current = self
+            .pending_crossfade
+            .unwrap_or_else(|| self.playback.read(cx).crossfade_seconds());
+        let label = crossfade_label(current);
+        let fraction = (current - CROSSFADE_MIN_SECONDS)
+            / (state::MAX_FADE_SECONDS as f32 - CROSSFADE_MIN_SECONDS);
+
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                Label::new(label.clone())
+                    .spoken("settings-crossfade-seconds-value")
+                    .flex_none()
+                    .w(theme.metrics.cover * SLEEP_LABEL)
+                    .whitespace_nowrap()
+                    .text_right(),
+            )
+            .child(
+                div()
+                    .id("settings-crossfade-slider")
+                    .role(Role::Group)
+                    .aria_label(t!("settings-crossfade-seconds"))
+                    .w(theme.metrics.cover * SLEEP_WIDTH)
+                    .child(
+                        Scrubber::new(&self.crossfade, fraction)
+                            .name(t!("settings-crossfade-seconds"))
+                            .value(label)
+                            .colors(
+                                theme.progress_bar,
+                                theme.muted_foreground.opacity(0.3),
+                                theme.foreground,
+                            )
+                            .on_move(cx.listener(move |this, fraction: &f32, _, cx| {
+                                let span = state::MAX_FADE_SECONDS as f32 - CROSSFADE_MIN_SECONDS;
+                                let seconds = CROSSFADE_MIN_SECONDS + fraction.clamp(0., 1.) * span;
+                                // half-second steps, as the editor will set a pair by
+                                this.pending_crossfade = Some((seconds * 2.).round() / 2.);
+                                cx.notify();
+                            }))
+                            .on_release(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                let Some(seconds) = this.pending_crossfade.take() else {
+                                    return;
+                                };
+                                this.playback.update(cx, |playback, cx| {
+                                    playback.set_crossfade_seconds(seconds, cx)
+                                });
+                            })),
+                    ),
+            );
+
+        Row::new(t!("settings-crossfade-seconds"), control).into_any_element()
     }
 
     pub(super) fn sponsorblock_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -599,6 +680,17 @@ fn slot_minute(slot: usize) -> u64 {
         first += width;
     }
     SLEEP_MAX_MINUTES
+}
+
+fn crossfade_label(seconds: f32) -> SharedString {
+    // whole seconds read plainly, halves keep their fraction
+    match seconds.fract() == 0. {
+        true => t!("settings-crossfade-seconds-value", seconds = seconds as i64),
+        false => t!(
+            "settings-crossfade-seconds-value-fraction",
+            seconds = format!("{seconds:.1}")
+        ),
+    }
 }
 
 fn sleep_label(sleep: Option<Sleep>) -> SharedString {

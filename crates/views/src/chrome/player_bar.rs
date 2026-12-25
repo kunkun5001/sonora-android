@@ -38,7 +38,7 @@ use crate::shared::shell_swap::{
     COVER_FLIGHT, FLICK_SPEED, LOCK_SLOP, Phase, SCRUB_COMMIT, SCRUB_SPAN, SIDE_FLICK_SPEED,
     ShellDrag, ShellScrub, ShellSwap,
 };
-use crate::shared::track_preview::{SideSettle, preview_opacity, preview_track};
+use crate::shared::track_preview::{SideSettle, mix_pose, preview_opacity, preview_track};
 use crate::shared::transport::{LikeButton, Transport};
 use crate::shared::volume::{RisingVolume, VolumeHost, rising_volume, volume_slider};
 
@@ -499,7 +499,20 @@ impl PlayerBar {
                         (false, _) => px(at),
                     }
                 }
-                None => Pixels::ZERO,
+                // While a mixed join sounds, the incoming page slides in
+                // from the right over the outgoing one, which stands a
+                // page to its left in the preview slot; once it has landed
+                // the row stands still for the rest of the fade.
+                None => match self.playback.read(cx).mix_showing() {
+                    Some(showing) if !cx.reduce_motion() => {
+                        let pose = mix_pose(showing.elapsed, showing.fade);
+                        if pose.enter < 1. && self.playback.read(cx).wants_playing() {
+                            window.request_animation_frame();
+                        }
+                        px(self.mini_pitch(window, cx) * (1. - pose.enter))
+                    }
+                    _ => Pixels::ZERO,
+                },
             },
         };
         self.mini_side_at = at;
@@ -708,31 +721,52 @@ impl PlayerBar {
         if offset == Pixels::ZERO {
             return None;
         }
-        let forward = match self
-            .mini_swipe
-            .as_ref()
-            .filter(|swipe| swipe.axis == Some(MiniAxis::Side))
-        {
-            Some(swipe) => swipe.offset.x < Pixels::ZERO,
-            None => self.mini_side_settle.as_ref()?.forward(),
+        // a mixed join's outgoing page, standing a page left of the
+        // incoming one as it slides in; it needs no fade at the slot's
+        // edge, since it starts in the playing page's own place
+        let mixing = match (
+            self.mini_swipe
+                .as_ref()
+                .filter(|swipe| swipe.axis == Some(MiniAxis::Side)),
+            self.mini_side_settle.as_ref(),
+        ) {
+            (None, None) => self.playback.read(cx).mix_showing(),
+            _ => None,
         };
-        let track = preview_track(&self.playback, forward, cx)?;
+        let (track, slide, opacity) = match mixing {
+            Some(showing) => (showing.from, offset - px(self.mini_pitch(window, cx)), 1.),
+            None => {
+                let forward = match self
+                    .mini_swipe
+                    .as_ref()
+                    .filter(|swipe| swipe.axis == Some(MiniAxis::Side))
+                {
+                    Some(swipe) => swipe.offset.x < Pixels::ZERO,
+                    None => self.mini_side_settle.as_ref()?.forward(),
+                };
+                let track = preview_track(&self.playback, forward, cx)?;
+                // Left is the next track, which stands to the right; right
+                // is the one before, to the left.
+                let from = match forward {
+                    true => 1.,
+                    false => -1.,
+                };
+                (
+                    track,
+                    offset + px(self.mini_pitch(window, cx) * from),
+                    preview_opacity(offset / px(1.)),
+                )
+            }
+        };
         let theme = cx.theme();
         let cover = Self::cover(window, cx);
-        // Left is the next track, which stands to the right; right is the
-        // one before, to the left.
-        let from = match forward {
-            true => 1.,
-            false => -1.,
-        };
-        let slide = offset + px(self.mini_pitch(window, cx) * from);
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
-                .opacity(preview_opacity(offset / px(1.)))
+                .opacity(opacity)
                 .layer_translate(gpui::point(slide, Pixels::ZERO))
                 .child(
                     div()

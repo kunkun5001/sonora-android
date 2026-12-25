@@ -1038,12 +1038,9 @@ fn settled_on(session: &Session, slug: &str) -> bool {
 fn moment(playback: &Playback, time: Time, cx: &App) -> Duration {
     let (now, length) = match playback.steered(cx) {
         Some(steered) => (steered.state.live_position(), steered.state.duration),
-        None => (
-            playback.live_position(),
-            playback
-                .track()
-                .map_or(Duration::ZERO, |track| track.duration),
-        ),
+        // the shown clock, so a seek while a fade sounds lands in the
+        // incoming track the player already names
+        None => playback.shown_time(cx),
     };
     let target = match time {
         Time::To(at) => Duration::from_secs(at),
