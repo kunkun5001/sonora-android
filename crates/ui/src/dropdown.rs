@@ -3,13 +3,14 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Pixels, Stateful, StyleRefinement, Window, deferred,
-    div, px,
+    AnyElement, App, Bounds, Div, ElementId, MouseButton, Pixels, Stateful, StyleRefinement,
+    Window, deferred, div, px,
 };
 
 use crate::glass::{Glass as _, blurring, popover_fill};
 use crate::linger::Linger;
 use crate::motion::Rising as _;
+use crate::shield::swallow_touch;
 use crate::theme::ActiveTheme as _;
 
 /// How far below its anchor the panel hangs.
@@ -94,8 +95,15 @@ impl RenderOnce for Dropdown {
             .bg(popover_fill(cx))
             .text_color(theme.popover_foreground)
             .shadow_md()
+            .relative()
             .occlude()
             .capture_any_mouse_down(|_, window, cx| crate::input::keep_focus(window, cx))
+            // The empty room between rows is the panel's, not whatever
+            // stands behind it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(swallow_touch())
             .children(children)
             .rising("dropdown-rise");
         // The entrance is a paint filter, which drops a backdrop inside it, so the frost is a

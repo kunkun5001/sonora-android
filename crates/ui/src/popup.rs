@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use crate::Scrollbar;
+use crate::layout::sheet_window;
 use crate::menu::{self, Menu};
 
 const MARGIN: Pixels = px(8.);
@@ -91,7 +92,7 @@ impl RenderOnce for Popup {
             sheet,
         } = self;
         let viewport = window.viewport_size();
-        let sheet = sheet || viewport.height > viewport.width;
+        let sheet = sheet || sheet_window(viewport);
         // A sheet is picked by tapping, so no press is held over it.
         let mut menu = match sheet {
             true => menu.sheet(),
@@ -146,6 +147,7 @@ impl RenderOnce for Popup {
                 menu.on_dismiss(move |_, window, cx| outside(&(), window, cx))
                     .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                         cx.stop_propagation();
+                        menu::disarm(cx);
                         menu::release(&searches, window, cx);
                         toggled(&(), window, cx);
                     })

@@ -1,13 +1,13 @@
 use crate::metrics::Text;
 use crate::theme::ActiveTheme as _;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, DispatchPhase, Div, DragMoveEvent, ElementId, Empty, Hsla, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful, StyleRefinement,
-    TouchDragEvent, TouchPhase, Window, canvas, div, px, relative,
+    App, Bounds, DispatchPhase, Div, DragMoveEvent, ElementId, Empty, Hitbox, HitboxBehavior, Hsla,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Stateful,
+    StyleRefinement, TouchDragEvent, TouchPhase, Window, canvas, div, px, relative,
 };
 
 const TRACK: f32 = 0.5;
@@ -313,6 +313,7 @@ impl RenderOnce for Scrubber {
         let on_move = on_move.map(Rc::new);
         let on_release = on_release.map(Rc::new);
         let touch_bounds = bounds.clone();
+        let touch_hitbox: Rc<RefCell<Option<Hitbox>>> = Rc::default();
         let touch_claimed = touch_claimed.clone();
         let touch_state = state.clone();
         let touch_move = on_move.clone();
@@ -544,11 +545,13 @@ impl RenderOnce for Scrubber {
         // then jumped to the release point. Claim the touch drag when it
         // starts on the track and feed every phase through the same handlers
         // the mouse path uses, so the value follows the finger linearly.
+        let measure_hitbox = touch_hitbox.clone();
         let paint_touch = move |_: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
             if !enabled {
                 return;
             }
             let bounds = touch_bounds.clone();
+            let hitbox = touch_hitbox.clone();
             let claimed = touch_claimed.clone();
             let state = touch_state.clone();
             let on_move = touch_move.clone();
@@ -562,7 +565,17 @@ impl RenderOnce for Scrubber {
                 // too and reads the finger's place on its own track.
                 match event.phase {
                     TouchPhase::Started => {
-                        claimed.set(bounds.get().contains(&event.start_position));
+                        // Bounds alone would claim a touch that starts on
+                        // a sheet or dialog standing over the track, in
+                        // the empty room between its rows: the hitbox
+                        // answers only where nothing occluding stands in
+                        // front, the way the mouse path already does.
+                        claimed.set(
+                            bounds.get().contains(&event.start_position)
+                                && hitbox.borrow().as_ref().is_some_and(|hitbox| {
+                                    hitbox.is_hovered_at(event.start_position, window)
+                                }),
+                        );
                         if !claimed.get() {
                             return;
                         }
@@ -633,9 +646,16 @@ impl RenderOnce for Scrubber {
                 },
             )
             .child(
-                canvas(move |b, _, _| bounds.set(b), paint_touch)
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |b, window, _| {
+                        bounds.set(b);
+                        *measure_hitbox.borrow_mut() =
+                            Some(window.insert_hitbox(b, HitboxBehavior::Normal));
+                    },
+                    paint_touch,
+                )
+                .absolute()
+                .size_full(),
             )
             .when(enabled, |this| {
                 this.cursor_pointer()

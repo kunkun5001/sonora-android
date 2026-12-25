@@ -59,6 +59,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from the corners, so they are easier to hit.
 - On iPhone, playback paused in the background resumes from the control
   center and lock screen again.
+- A tap on the empty room between a bottom sheet's or dialog's rows no
+  longer reaches the controls behind it, so it cannot seek the track
+  under the sheet.
+- Session members open as a bottom sheet in a portrait window, which has
+  no right sidebar for them; the code copy and leaving work there too.
+- A sideways scroll over the queue panel or a menu sheet no longer
+  scrolls it vertically; both lists now restrict scrolling to their axis,
+  as the other scrollers already did.
+- The mini player answers taps and swipes again after a menu item is
+  picked: picking closed the menu but left its escape watch armed, so
+  the player kept leaving its taps to a menu that was no longer there.
+- A long title too long for the mini player scrolls sideways to show its
+  end instead of ellipsizing, resting at each end.
+- A long title or artist line in the fullscreen player ellipsizes inside
+  the panel instead of running off both edges of a portrait window.
+- Bottom sheets keep standing as sheets when a window is widened a
+  little past square, instead of flipping into small anchored menus; a
+  landscape phone too short for a popover gets sheets too.
 - The swipe preview cover rounds its corners like the fullscreen cover.
 - On iPhone the log panel closes again, and no black band stands under the tabs.
 - On iPhone Sonora carries its own icon, and the tab material reaches the

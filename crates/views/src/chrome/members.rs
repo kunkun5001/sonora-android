@@ -11,7 +11,9 @@ use i18n::t;
 use music::Contributor;
 use music::connect::JamMember;
 use state::{Devices, Listening, Sonora};
-use ui::{ActiveTheme as _, Button, Glowing as _, Label, Text, snapped};
+use ui::{ActiveTheme as _, Button, Glowing as _, Label, Modal, ModalFocus, Text, snapped};
+
+use crate::shared::overlay::Overlay;
 
 use crate::chrome::{jam, session};
 
@@ -39,10 +41,22 @@ enum Gathering {
 pub(crate) struct Members {
     listening: Entity<Listening>,
     devices: Entity<Devices>,
+    /// Whether the panel carries its own title row, as the sidebar's does. The sheet's
+    /// modal already titles it, so the sheet's copy leaves the row out.
+    titled: bool,
 }
 
 impl Members {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::titled(true, cx)
+    }
+
+    /// The panel without its title row, for the sheet that titles it itself.
+    fn for_sheet(cx: &mut Context<Self>) -> Self {
+        Self::titled(false, cx)
+    }
+
+    fn titled(titled: bool, cx: &mut Context<Self>) -> Self {
         let listening = Sonora::global(cx).listening.clone();
         let devices = Sonora::global(cx).devices.clone();
         cx.observe(&listening, |_, _, cx| cx.notify()).detach();
@@ -50,7 +64,11 @@ impl Members {
         // the face of whoever queued the song playing now is ringed, so a new song redraws
         let playback = Sonora::global(cx).playback.clone();
         cx.observe(&playback, |_, _, cx| cx.notify()).detach();
-        Self { listening, devices }
+        Self {
+            listening,
+            devices,
+            titled,
+        }
     }
 
     /// The gathering the listener is in and the people in it, the host first.
@@ -147,7 +165,7 @@ impl Render for Members {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .child(header);
+            .when(self.titled, |this| this.child(header));
 
         let Some((gathering, people)) = self.gathering(cx) else {
             return root.child(
@@ -365,4 +383,71 @@ pub(crate) fn picked_by(cx: &gpui::App) -> Option<Arc<Contributor>> {
         return None;
     }
     Sonora::global(cx).playback.read(cx).shown_adder(cx)
+}
+
+/// How much of the window's height the members sheet stands, leaving the player
+/// showing above it.
+const SHEET_SHARE: f32 = 0.6;
+
+/// The members as a bottom sheet, for a portrait window with no right sidebar to
+/// open them in. The same panel the sidebar shows, code copy and the way out
+/// included, rising from the bottom edge instead.
+pub(crate) struct MembersSheet {
+    members: Entity<Members>,
+    focus: ModalFocus,
+    open: bool,
+}
+
+impl MembersSheet {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            members: cx.new(Members::for_sheet),
+            focus: ModalFocus::new(cx),
+            open: false,
+        }
+    }
+
+    /// Raises the sheet. It lowers itself once the gathering ends, so leaving
+    /// from inside it does not strand an empty sheet.
+    pub fn show(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.release(window, cx);
+        self.open = false;
+        cx.notify();
+    }
+
+    fn showing(&self, cx: &gpui::App) -> bool {
+        self.open && !gathered(cx).is_empty()
+    }
+}
+
+impl Overlay for MembersSheet {
+    fn open(&self, _: &Window, cx: &gpui::App) -> bool {
+        self.showing(cx)
+    }
+}
+
+impl Render for MembersSheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.showing(cx) {
+            self.focus.leave(window, cx);
+            return div().into_any_element();
+        }
+        self.focus.enter(window, cx);
+        Modal::new("members-sheet", t!("members-title"))
+            .sheet()
+            .close_button()
+            .focus(self.focus.handle())
+            .child(
+                div()
+                    .h(window.viewport_size().height * SHEET_SHARE)
+                    .child(self.members.clone()),
+            )
+            .on_dismiss(cx.listener(|this, _, window, cx| this.close(window, cx)))
+            .into_any_element()
+    }
 }

@@ -23,8 +23,9 @@ use ui::{
 };
 
 use crate::chrome::{
-    Busy, Chrome, JamCode, JamInvite, JamJoin, PlayerBar, SessionCode, SessionJoin, ThemeInvite,
-    TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper, portrait,
+    Busy, Chrome, JamCode, JamInvite, JamJoin, MembersSheet, PlayerBar, SessionCode, SessionJoin,
+    ThemeInvite, TitleBar, TitleBarEvent, TitleBarOptions, ToastStack, Toolbar, Tooled, Wallpaper,
+    portrait,
 };
 use crate::screens::customize::{self, CustomizeView};
 use crate::screens::radio::RadioView;
@@ -111,6 +112,9 @@ struct Dialogs {
     jam_code: Entity<JamCode>,
     session_join: Entity<SessionJoin>,
     session_code: Entity<SessionCode>,
+    /// The session members as a bottom sheet, raised in a portrait window,
+    /// which has no right sidebar to open them in.
+    members_sheet: Entity<MembersSheet>,
 }
 
 impl Dialogs {
@@ -127,6 +131,7 @@ impl Dialogs {
             jam_code: cx.new(JamCode::new),
             session_join: cx.new(SessionJoin::new),
             session_code: cx.new(SessionCode::new),
+            members_sheet: cx.new(MembersSheet::new),
         }
     }
 
@@ -144,6 +149,7 @@ impl Dialogs {
             overlays.mount(&self.jam_code, window, cx),
             overlays.mount(&self.session_join, window, cx),
             overlays.mount(&self.session_code, window, cx),
+            overlays.mount(&self.members_sheet, window, cx),
         ]
         .into_iter()
         .flatten()
@@ -164,6 +170,7 @@ impl Dialogs {
             || self.jam_code.read(cx).open(window, cx)
             || self.session_join.read(cx).open(window, cx)
             || self.session_code.read(cx).open(window, cx)
+            || self.members_sheet.read(cx).open(window, cx)
     }
 }
 
@@ -2047,9 +2054,17 @@ impl Render for Root {
                     Powerbar::toggle(window, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|this, _: &ShowMembers, _, cx| this.reveal_side(SideTab::Members, cx)),
-            )
+            .on_action(cx.listener(|this, _: &ShowMembers, window, cx| {
+                // A portrait window has no right sidebar, so the members rise
+                // as a bottom sheet there instead of opening beside the page.
+                match portrait(window) {
+                    true => this
+                        .dialogs
+                        .members_sheet
+                        .update(cx, |sheet, cx| sheet.show(cx)),
+                    false => this.reveal_side(SideTab::Members, cx),
+                }
+            }))
             .child(self.back_listener(cx))
             // The background image lies under all of it and takes the page colour over itself.
             .when(backed, |this| {

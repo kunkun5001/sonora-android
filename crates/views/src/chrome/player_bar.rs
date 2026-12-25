@@ -131,6 +131,23 @@ const SWIPE_LONG_PRESS: Duration = Duration::from_millis(500);
 /// How long after a swipe opens the player its release click is kept from
 /// counting as a tap on the mini player, which would fold it straight back.
 const SWIPE_CLICK_GUARD: Duration = Duration::from_millis(500);
+/// How fast a mini player title too long for its slot scrolls sideways to
+/// show its end, in pixels per second, and how long it rests at each end
+/// before travelling or starting over.
+const MARQUEE_SPEED: f32 = 28.;
+const MARQUEE_REST: f32 = 1.6;
+
+/// How far a marquee title stands scrolled `elapsed` seconds after its track
+/// came on: resting at the start, travelling to show the end, resting there,
+/// then starting over.
+fn marquee_offset(overflow: f32, elapsed: f32) -> f32 {
+    if overflow <= 0. {
+        return 0.;
+    }
+    let travel = overflow / MARQUEE_SPEED;
+    let at = elapsed % (MARQUEE_REST * 2. + travel);
+    ((at - MARQUEE_REST) * MARQUEE_SPEED).clamp(0., overflow)
+}
 
 /// Which way a swipe on the portrait mini player locked: up opens the
 /// fullscreen player, sideways skips a track.
@@ -227,6 +244,13 @@ pub(crate) struct PlayerBar {
     /// starts there, so their taps stay whole.
     heart_bounds: Rc<Cell<Bounds<Pixels>>>,
     transport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the title and artist block last drew, which says how much room
+    /// the mini player's title has before it has to scroll, and the title
+    /// being scrolled with when it came on and how wide it sets.
+    details_bounds: Rc<Cell<Bounds<Pixels>>>,
+    marquee_name: Option<SharedString>,
+    marquee_since: Instant,
+    marquee_width: Pixels,
 }
 
 /// Says that the pointer came to rest on the bar or left it. The workspace holds a floating
@@ -308,6 +332,10 @@ impl PlayerBar {
             mini_bounds: Rc::default(),
             heart_bounds: Rc::default(),
             transport_bounds: Rc::default(),
+            details_bounds: Rc::default(),
+            marquee_name: None,
+            marquee_since: Instant::now(),
+            marquee_width: Pixels::ZERO,
         }
     }
 
@@ -966,7 +994,7 @@ impl PlayerBar {
     fn now_playing(
         &mut self,
         room: bool,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let playback = self.playback.read(cx);
@@ -1058,23 +1086,74 @@ impl PlayerBar {
     }
 
     /// The title and artist block beside the cover.
-    fn details(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.playback.read(cx).shown_track(cx);
-        let mode = match super::portrait(window) {
+        let portrait = super::portrait(window);
+        let mode = match portrait {
             true => DetailsMode::PortraitMini,
             false => DetailsMode::Bar,
         };
-        track_details(
-            shown.as_ref(),
-            &self.playback,
-            false,
-            mode,
-            Self::menu_at,
-            None,
-            cx,
-        )
-        .flex_1()
-        .min_w_0()
+        // A title too long for the mini player's slot scrolls sideways to
+        // show its end instead of ellipsizing, resting at each end. The room
+        // it has is where the block last drew, less the explicit badge's
+        // place when one stands beside it.
+        let marquee = match (portrait, shown.as_ref()) {
+            (true, Some(track)) if !cx.reduce_motion() => {
+                let name = SharedString::from(track.name.clone());
+                if self.marquee_name.as_ref() != Some(&name) {
+                    self.marquee_name = Some(name.clone());
+                    self.marquee_since = Instant::now();
+                    let size = gpui::TextStyleRefinement {
+                        font_size: Some(cx.theme().text(ui::Text::Body).into()),
+                        ..Default::default()
+                    };
+                    self.marquee_width =
+                        window.with_text_style(Some(size), |window| ui::text_width(name, window));
+                }
+                let room = self.details_bounds.get().size.width
+                    - match track.explicit {
+                        true => px(28.),
+                        false => Pixels::ZERO,
+                    };
+                let overflow = (self.marquee_width - room) / px(1.);
+                match room > Pixels::ZERO && overflow > 4. {
+                    true => {
+                        window.request_animation_frame();
+                        Some(px(marquee_offset(
+                            overflow,
+                            self.marquee_since.elapsed().as_secs_f32(),
+                        )))
+                    }
+                    false => None,
+                }
+            }
+            _ => None,
+        };
+        let bounds = self.details_bounds.clone();
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .child(
+                track_details(
+                    shown.as_ref(),
+                    &self.playback,
+                    false,
+                    mode,
+                    Self::menu_at,
+                    None,
+                    marquee,
+                    cx,
+                )
+                .flex_1()
+                .min_w_0(),
+            )
     }
 
     fn menu_at(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
@@ -2017,6 +2096,7 @@ impl Render for PlayerBar {
                                 DetailsMode::Bar,
                                 Self::menu_at,
                                 None,
+                                None,
                                 cx,
                             )
                             .w_full();
@@ -2079,6 +2159,7 @@ impl Render for PlayerBar {
                                         false,
                                         DetailsMode::Bar,
                                         Self::menu_at,
+                                        None,
                                         None,
                                         cx,
                                     )
@@ -2159,4 +2240,21 @@ fn under_line<E: Styled + FluentBuilder>(element: E, opened: Option<f32>) -> E {
         .when(opened.is_some_and(|open| open >= 1.), |this| {
             this.invisible()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marquee_offset;
+
+    #[test]
+    fn a_marquee_title_rests_travels_and_rests() {
+        // 56px of overflow at 28px/s takes two seconds to travel.
+        assert_eq!(marquee_offset(56., 0.), 0.);
+        assert_eq!(marquee_offset(56., 1.6), 0.);
+        assert_eq!(marquee_offset(56., 2.6), 28.);
+        assert_eq!(marquee_offset(56., 3.6), 56.);
+        assert_eq!(marquee_offset(56., 5.2), 56.);
+        assert_eq!(marquee_offset(56., 5.3), 0.);
+        assert_eq!(marquee_offset(0., 10.), 0.);
+    }
 }

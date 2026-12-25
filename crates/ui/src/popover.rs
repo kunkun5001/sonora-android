@@ -10,8 +10,9 @@ use gpui::{
 };
 
 use crate::button::Button;
+use crate::layout::sheet_window;
 use crate::long_press::{self, LongPress};
-use crate::menu::{Menu, Trigger};
+use crate::menu::{Menu, Trigger, disarm};
 use crate::scrollbar::Scrollbar;
 
 /// Runs when a click or a long press on the trigger opens the popover.
@@ -179,7 +180,7 @@ impl RenderOnce for Popover {
         let open = group.shows(key);
         let trigger = group.trigger(key);
         let viewport = window.viewport_size();
-        let sheet = viewport.height > viewport.width;
+        let sheet = sheet_window(viewport);
         // A sheet is picked by tapping, so no press is held over it: a long press
         // would let go over the rising sheet and pick whatever slid under the finger.
         let press = (menu.is_some() && !disabled && !sheet)
@@ -200,6 +201,11 @@ impl RenderOnce for Popover {
                     return;
                 }
                 group.toggle(key);
+                if !group.shows(key) {
+                    // Toggling shut never runs the menu's dismiss, so its
+                    // escape watch would stay armed over nothing.
+                    disarm(cx);
+                }
                 if let Some(on_open) = on_open.as_ref().filter(|_| group.shows(key)) {
                     on_open(&(), window, cx);
                 }

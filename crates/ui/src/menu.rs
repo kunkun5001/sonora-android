@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -24,7 +25,7 @@ use crate::motion::{
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
 use crate::separator::Separator;
-use crate::shield::Shield;
+use crate::shield::{Shield, swallow_touch};
 use crate::table::{SelectNext, SelectPrevious};
 use crate::theme::ActiveTheme as _;
 use crate::tooltip::{ClippedText, Perch, Tipped as _};
@@ -63,6 +64,31 @@ type Header = Box<dyn FnOnce(Option<MenuPress>) -> AnyElement + 'static>;
 struct Escape(Rc<RefCell<Option<Close>>>);
 
 impl Global for Escape {}
+
+/// Stands a menu's escape watch down when the menu leaves the tree without
+/// running its dismiss or its action — an owner clearing its context menu
+/// state, say. Left armed, the watch kept answering `menu_open` for a menu
+/// that was gone, and the mini player left its taps to it forever. It only
+/// takes the watch down while the armed close is still this menu's own, so
+/// a newer menu's watch is never its to clear.
+#[derive(Default)]
+struct EscapeGuard {
+    armed: RefCell<Option<Rc<RefCell<Option<Close>>>>>,
+    close: RefCell<Option<Close>>,
+}
+
+impl Drop for EscapeGuard {
+    fn drop(&mut self) {
+        let (Some(armed), Some(close)) = (self.armed.borrow().clone(), self.close.borrow().clone())
+        else {
+            return;
+        };
+        let mut armed = armed.borrow_mut();
+        if armed.as_ref().is_some_and(|held| Rc::ptr_eq(held, &close)) {
+            *armed = None;
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Trigger(Rc<Cell<Option<Bounds<Pixels>>>>);
@@ -942,6 +968,18 @@ impl RenderOnce for Menu {
                 dismiss(&(), window, cx);
             })
         });
+        // Picking an item closes the menu through its action, not its
+        // dismiss, so the action stands the escape watch down too. Left
+        // armed, it kept answering `menu_open` for a menu that was gone,
+        // and everything that leaves taps to an open menu — the mini
+        // player's tap, swipe and long press — stayed dead until another
+        // menu happened to open and close by dismissal.
+        let action = action.map(|action| -> Action {
+            Rc::new(move |event, window, cx| {
+                disarm(cx);
+                action(event, window, cx);
+            })
+        });
         let pickable: Vec<usize> = items
             .iter()
             .enumerate()
@@ -1392,6 +1430,7 @@ impl RenderOnce for Menu {
                     .min_h_0()
                     .flex_col()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .track_scroll(scrollbar.read(cx).scroll())
                     .on_scroll(move |event: &ScrollEvent, window, cx| {
                         if event.delta.precise() {
@@ -1567,13 +1606,35 @@ impl RenderOnce for Menu {
                     guard.reach(&outer, Near::Panel, *hovered, window.window_handle(), cx)
                 })
             })
+            .relative()
             .occlude()
             // A press on the panel leaves the keyboard in the field it was in, so a context menu
             // opened from a row in a field's dropdown does not put the dropdown away.
             .capture_any_mouse_down(|_, window, cx| crate::input::keep_focus(window, cx))
+            // The empty room between rows is the panel's, not whatever
+            // stands behind it: a tap there must not reach a control under
+            // the sheet. The rows answer first, then the panel swallows
+            // what is left.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(swallow_touch())
             .child(body);
         if let Some(dismiss) = dismiss.clone().filter(|_| shielded) {
-            arm(dismiss, cx);
+            let armed = arm(dismiss.clone(), cx);
+            let id = base
+                .interactivity()
+                .element_id
+                .clone()
+                .unwrap_or_else(|| ElementId::Name("menu".into()));
+            let guard = window.use_keyed_state(
+                ElementId::NamedChild(Arc::new(id), "escape".into()),
+                cx,
+                |_, _| EscapeGuard::default(),
+            );
+            let guard = guard.read(cx);
+            *guard.armed.borrow_mut() = Some(armed);
+            *guard.close.borrow_mut() = Some(dismiss);
         }
 
         let rising = match sheet {
@@ -1702,7 +1763,16 @@ impl RenderOnce for Menu {
     }
 }
 
-fn arm(close: Close, cx: &mut App) {
+/// Stands the escape watch down without closing anything, for the paths
+/// that close a menu without running its dismiss: picking an item, or a
+/// trigger toggling its own menu shut.
+pub(crate) fn disarm(cx: &App) {
+    if let Some(escape) = cx.try_global::<Escape>() {
+        escape.0.borrow_mut().take();
+    }
+}
+
+fn arm(close: Close, cx: &mut App) -> Rc<RefCell<Option<Close>>> {
     if cx.try_global::<Escape>().is_none() {
         let armed: Rc<RefCell<Option<Close>>> = Rc::default();
         let watched = armed.clone();
@@ -1722,6 +1792,7 @@ fn arm(close: Close, cx: &mut App) {
 
     let armed = cx.global::<Escape>().0.clone();
     *armed.borrow_mut() = Some(close);
+    armed
 }
 
 /// Picks the side a submenu of `width` opens on: the right when it fits, else the left when

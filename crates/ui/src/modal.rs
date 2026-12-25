@@ -13,13 +13,14 @@ use gpui::{
 use crate::button::Button;
 use crate::form::{FORM_CONTEXT, Submit};
 use crate::input::FocusAfterFrame as _;
+use crate::layout::sheet_window;
 use crate::linger::Linger;
 use crate::menu::{ESCAPE_KEY, SHEET_RISE, SHEET_TALL, WINDOW_MARGIN, menu_open};
 use crate::metrics::{Rounding, Text, snapped};
 use crate::motion::{Motion, Motioned as _, Rising as _};
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
-use crate::shield::Shield;
+use crate::shield::{Shield, swallow_touch};
 use crate::theme::ActiveTheme as _;
 
 /// How many covers wide a dialog is.
@@ -380,7 +381,7 @@ impl RenderOnce for Modal {
         let close = dismiss.clone().filter(|_| close_button);
         let mut overrides = std::mem::take(base.style());
         let viewport = window.viewport_size();
-        let sheet = sheet && viewport.height > viewport.width;
+        let sheet = sheet && sheet_window(viewport);
         if sheet {
             // A sheet stands at its own width and height whatever panel size
             // the dialog was given, as a menu sheet does.
@@ -450,6 +451,15 @@ impl RenderOnce for Modal {
                     .when_some(about, |this, detail| this.aria_description(detail))
                     .relative()
                     .occlude()
+                    // The empty room between the dialog's controls is the
+                    // dialog's, not whatever stands behind it: a tap there
+                    // must not reach a control under the sheet. The
+                    // controls answer first, then the panel swallows what
+                    // is left.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(swallow_touch())
                     .when_else(
                         sheet,
                         |panel| panel.w_full().max_h(viewport.height * SHEET_TALL),

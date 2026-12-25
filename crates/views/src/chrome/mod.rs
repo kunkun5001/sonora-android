@@ -28,7 +28,7 @@ pub(crate) use bottom_tabs::BottomTabs;
 pub(crate) use comments::Comments;
 pub(crate) use jam::{JamCode, JamInvite, JamJoin};
 pub(crate) use library_chips::LibraryChips;
-pub(crate) use members::Members;
+pub(crate) use members::{Members, MembersSheet};
 pub(crate) use notice::AppNotice;
 pub(crate) use output_picker::OutputPicker;
 pub(crate) use player_bar::{BarParts, COVER_GAP, Held, PlayerBar, Volume};
