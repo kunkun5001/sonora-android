@@ -60,6 +60,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - One tap on a track list row plays it on Android and iOS.
 - The library tab reopens the page last opened for each service.
 - Portrait library pages switch by chips along the top, not over the tabs.
+- The portrait fullscreen player's bottom row stands a full control tall
+  with its ends stepped further in, and its leave button keeps the full
+  control size, so the corner buttons are easier to hit.
 
 ### Fixed
 

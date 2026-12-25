@@ -1651,8 +1651,11 @@ impl FullscreenView {
             // picker at its left end and the volume and leave button at its
             // right. That row's ends step in from the bar's own padding, so
             // its buttons clear the rounded corners of a phone screen, which
-            // the bar's padding alone leaves them clipped by. The pill
-            // floats over it where it always has.
+            // the bar's padding alone leaves them clipped by, and it stands
+            // a full control tall with the ends stepped in further, since
+            // at a small control's height the corner buttons were hard to
+            // hit even once they showed whole. The pill floats over it
+            // where it always has.
             let BarParts {
                 transport,
                 seek,
@@ -1678,12 +1681,12 @@ impl FullscreenView {
                         .relative()
                         .flex()
                         .w_full()
-                        .h(theme.metrics.control_small)
+                        .h(theme.metrics.control)
                         .items_center()
                         .children(tools.map(|tools| {
                             div()
                                 .absolute()
-                                .left_3()
+                                .left_4()
                                 .top_0()
                                 .bottom_0()
                                 .flex()
@@ -1693,7 +1696,7 @@ impl FullscreenView {
                         .child(
                             div()
                                 .absolute()
-                                .right_3()
+                                .right_4()
                                 .top_0()
                                 .bottom_0()
                                 .flex()
@@ -2078,7 +2081,9 @@ impl FullscreenView {
         let leave = Button::new("leave-fullscreen")
             .ghost()
             .when(frosted, Button::frosted)
-            .small()
+            // In the portrait player's bottom row this is a thumb target in
+            // the screen corner, so it keeps the full control size there.
+            .when(!portrait(window), |button| button.small())
             .icon("icons/minimize.svg")
             .tooltip_above("player-fullscreen-leave")
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleFullscreen), cx));
@@ -2188,7 +2193,7 @@ impl FullscreenView {
     fn bar_height(&self, window: &Window, cx: &App) -> Pixels {
         let strip = PlayerBar::strip_height(window, cx);
         match portrait(window) && self.panel.is_none() {
-            true => strip + cx.theme().metrics.control_small + px(16.),
+            true => strip + cx.theme().metrics.control + px(16.),
             false => strip,
         }
     }
