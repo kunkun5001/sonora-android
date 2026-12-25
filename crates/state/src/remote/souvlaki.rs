@@ -161,6 +161,49 @@ impl Controls {
 type SessionObserver =
     objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>;
 
+/// What an audio-session interruption notification asks playback to do.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum InterruptionAction {
+    /// The interruption began while playing: pause and remember to resume.
+    Pause,
+    /// The interruption ended with the system's should-resume option.
+    Resume,
+    /// The interruption ended without should-resume: stay honestly paused.
+    StayPaused,
+    Ignore,
+}
+
+/// Decides the action for an `AVAudioSessionInterruptionNotification`.
+///
+/// The raw `AVAudioSessionInterruptionType` values run counter to the
+/// usual order: ended is 0 and began is 1. Reading them the other way
+/// round meant the began pause never fired, so the player kept showing
+/// itself playing over a stream the system had already silenced. The
+/// ended options carry `AVAudioSessionInterruptionOptionShouldResume`
+/// in bit 0.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn interruption_action(
+    kind: Option<usize>,
+    options: Option<usize>,
+    playing: bool,
+    resume_wanted: bool,
+) -> InterruptionAction {
+    const INTERRUPTION_ENDED: usize = 0;
+    const INTERRUPTION_BEGAN: usize = 1;
+    const SHOULD_RESUME: usize = 1;
+    match kind {
+        Some(INTERRUPTION_BEGAN) if playing => InterruptionAction::Pause,
+        Some(INTERRUPTION_ENDED) if resume_wanted => {
+            match options.is_some_and(|options| options & SHOULD_RESUME != 0) {
+                true => InterruptionAction::Resume,
+                false => InterruptionAction::StayPaused,
+            }
+        }
+        _ => InterruptionAction::Ignore,
+    }
+}
+
 /// Watches the audio session for interruptions and route changes.
 ///
 /// Another app starting playback (a video, say) interrupts the session:
@@ -183,11 +226,6 @@ fn observe_audio_session(
 
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 
-    // AVAudioSessionInterruptionType: began / ended. The ended options
-    // carry AVAudioSessionInterruptionOptionShouldResume in bit 0.
-    const INTERRUPTION_BEGAN: usize = 0;
-    const INTERRUPTION_ENDED: usize = 1;
-    const SHOULD_RESUME: usize = 1;
     // AVAudioSessionRouteChangeReasonOldDeviceUnavailable.
     const OLD_DEVICE_UNAVAILABLE: usize = 2;
 
@@ -206,21 +244,29 @@ fn observe_audio_session(
             let kind = user_info_number(&info, "AVAudioSessionInterruptionTypeKey");
             let options = user_info_number(&info, "AVAudioSessionInterruptionOptionKey");
             log::info!("remote: audio session interruption type={kind:?} options={options:?}");
-            match kind {
-                Some(INTERRUPTION_BEGAN) => {
-                    if playing.load(Ordering::Relaxed) {
-                        resume.store(true, Ordering::Relaxed);
-                        commands.send(Command::Pause).ok();
-                    }
+            let wanted = resume.load(Ordering::Relaxed);
+            match interruption_action(kind, options, playing.load(Ordering::Relaxed), wanted) {
+                InterruptionAction::Pause => {
+                    resume.store(true, Ordering::Relaxed);
+                    commands.send(Command::Pause).ok();
                 }
-                Some(INTERRUPTION_ENDED) => {
-                    let wanted = resume.swap(false, Ordering::Relaxed);
-                    if wanted && options.is_some_and(|options| options & SHOULD_RESUME != 0) {
-                        reactivate_audio_session();
-                        commands.send(Command::Play).ok();
-                    }
+                InterruptionAction::Resume => {
+                    resume.store(false, Ordering::Relaxed);
+                    reactivate_audio_session();
+                    commands.send(Command::Play).ok();
                 }
-                _ => {}
+                InterruptionAction::StayPaused => {
+                    resume.store(false, Ordering::Relaxed);
+                    // The system did not ask for a resume, so playback stays
+                    // paused. Pause again in case the began pause raced the
+                    // state update, and republish the paused Now Playing
+                    // info so the control center offers Sonora for one
+                    // press instead of leaving the other app's entry (or a
+                    // playing display over a stopped stream) behind.
+                    commands.send(Command::Pause).ok();
+                    publish_playback_rate(false);
+                }
+                InterruptionAction::Ignore => {}
             }
         })
     };
@@ -385,5 +431,40 @@ fn step(direction: SeekDirection, by: Duration) -> Command {
     match direction {
         SeekDirection::Forward => Command::Forward(by),
         SeekDirection::Backward => Command::Back(by),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InterruptionAction, interruption_action};
+
+    #[test]
+    fn interruption_began_is_one_and_pauses_playback() {
+        assert_eq!(
+            interruption_action(Some(1), None, true, false),
+            InterruptionAction::Pause
+        );
+        assert_eq!(
+            interruption_action(Some(1), None, false, false),
+            InterruptionAction::Ignore
+        );
+    }
+
+    #[test]
+    fn interruption_ended_is_zero_and_honours_should_resume() {
+        assert_eq!(
+            interruption_action(Some(0), Some(1), false, true),
+            InterruptionAction::Resume
+        );
+        // The shape seen on device after another app's video: ended with
+        // no should-resume option, so playback stays paused for one press.
+        assert_eq!(
+            interruption_action(Some(0), Some(0), false, true),
+            InterruptionAction::StayPaused
+        );
+        assert_eq!(
+            interruption_action(Some(0), Some(0), false, false),
+            InterruptionAction::Ignore
+        );
     }
 }

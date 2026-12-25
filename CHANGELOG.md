@@ -53,8 +53,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - On iPhone in a windowed host such as LiveContainer, the tab bar and
   mini player no longer start clipped off the window's bottom.
-- On iPhone, another app taking playback pauses Sonora honestly and it
-  resumes when the interruption ends.
+- On iPhone, another app taking playback pauses Sonora honestly and one
+  press resumes it from the control center or the app.
 - The portrait player's bottom corner buttons stand taller and further
   from the corners, so they are easier to hit.
 - On iPhone, playback paused in the background resumes from the control
