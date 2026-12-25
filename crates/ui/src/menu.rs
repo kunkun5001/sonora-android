@@ -25,7 +25,7 @@ use crate::motion::{
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
 use crate::separator::Separator;
-use crate::shield::Shield;
+use crate::shield::{Shield, swallow_touch};
 use crate::table::{SelectNext, SelectPrevious};
 use crate::theme::ActiveTheme as _;
 use crate::tooltip::{ClippedText, Perch, Tipped as _};
@@ -1606,10 +1606,19 @@ impl RenderOnce for Menu {
                     guard.reach(&outer, Near::Panel, *hovered, window.window_handle(), cx)
                 })
             })
+            .relative()
             .occlude()
             // A press on the panel leaves the keyboard in the field it was in, so a context menu
             // opened from a row in a field's dropdown does not put the dropdown away.
             .capture_any_mouse_down(|_, window, cx| crate::input::keep_focus(window, cx))
+            // The empty room between rows is the panel's, not whatever
+            // stands behind it: a tap there must not reach a control under
+            // the sheet. The rows answer first, then the panel swallows
+            // what is left.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(swallow_touch())
             .child(body);
         if let Some(dismiss) = dismiss.clone().filter(|_| shielded) {
             let armed = arm(dismiss.clone(), cx);

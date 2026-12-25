@@ -20,7 +20,7 @@ use crate::metrics::{Rounding, Text, snapped};
 use crate::motion::{Motion, Motioned as _, Rising as _};
 use crate::scrollbar::Scrollbar;
 use crate::scroller::MiddleScrolling as _;
-use crate::shield::Shield;
+use crate::shield::{Shield, swallow_touch};
 use crate::theme::ActiveTheme as _;
 
 /// How many covers wide a dialog is.
@@ -525,6 +525,15 @@ impl RenderOnce for Modal {
                     .when_some(about, |this, detail| this.aria_description(detail))
                     .relative()
                     .occlude()
+                    // The empty room between the dialog's controls is the
+                    // dialog's, not whatever stands behind it: a tap there
+                    // must not reach a control under the sheet. The
+                    // controls answer first, then the panel swallows what
+                    // is left.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(swallow_touch())
                     .when(page, |panel| {
                         panel
                             .w(viewport.width.min(theme.metrics.page))

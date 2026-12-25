@@ -63,6 +63,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A tap on the empty room between a bottom sheet's or dialog's rows no
+  longer reaches the controls behind it, so it cannot seek the track
+  under the sheet.
 - Session members open as a bottom sheet in a portrait window, which has
   no right sidebar for them; the code copy and leaving work there too.
 - A sideways scroll over the queue panel or a menu sheet no longer
