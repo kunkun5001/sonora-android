@@ -128,6 +128,21 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS radio_station_order (
         station TEXT PRIMARY KEY,
         position INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mix_transitions (
+        scope TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        playlist_id TEXT NOT NULL,
+        from_track TEXT NOT NULL,
+        to_track TEXT NOT NULL,
+        fade_seconds REAL NOT NULL,
+        curve INTEGER NOT NULL,
+        start_offset REAL NOT NULL,
+        end_trim REAL NOT NULL,
+        from_gain_db REAL NOT NULL,
+        to_gain_db REAL NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (scope, provider, playlist_id, from_track, to_track)
     );";
 
 #[derive(Clone)]

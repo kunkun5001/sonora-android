@@ -131,6 +131,8 @@ enum Slot {
     LyricsForLocal,
     Normalisation,
     Gapless,
+    Crossfade,
+    CrossfadeSeconds,
     SponsorBlock,
     SkipAiMusic,
     KeepTracks,
@@ -307,6 +309,9 @@ pub struct SettingsView {
     cache: ScrubberState,
     /// The cache size a drag of its slider points at, until it lets go.
     pending_cache: Option<u32>,
+    crossfade: ScrubberState,
+    /// The crossfade length a drag of its slider points at, until it lets go.
+    pending_crossfade: Option<f32>,
     popovers: Popovers,
     /// The theme family whose variant menu opened last, which owns that menu's popover.
     theme_variants: Option<String>,
@@ -558,6 +563,8 @@ impl SettingsView {
             pending_sleep: None,
             cache: ScrubberState::new("cache-size"),
             pending_cache: None,
+            crossfade: ScrubberState::new("crossfade-seconds"),
+            pending_crossfade: None,
             popovers,
             theme_variants: None,
             deleting_theme: None,
@@ -1208,6 +1215,11 @@ impl SettingsView {
                 t!("settings-normalisation-detail"),
             ),
             Slot::Gapless => (t!("settings-gapless"), t!("settings-gapless-detail")),
+            Slot::Crossfade => (t!("settings-crossfade"), t!("settings-crossfade-detail")),
+            Slot::CrossfadeSeconds => (
+                t!("settings-crossfade-seconds"),
+                t!("settings-crossfade-seconds-detail"),
+            ),
             Slot::SponsorBlock => (
                 t!("settings-sponsorblock"),
                 t!("settings-sponsorblock-detail"),
@@ -1438,6 +1450,8 @@ impl SettingsView {
             Slot::AdaptiveMenu => self.adaptive_menu_row(cx),
             Slot::Normalisation => self.playback_row(cx),
             Slot::Gapless => self.gapless_row(cx),
+            Slot::Crossfade => self.crossfade_row(cx),
+            Slot::CrossfadeSeconds => self.crossfade_seconds_row(cx),
             Slot::SponsorBlock => self.sponsorblock_row(cx),
             Slot::SkipAiMusic => self.skip_ai_music_row(cx),
             Slot::KeepTracks => self.keep_tracks_row(cx),

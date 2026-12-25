@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Crossfade every track into the next, from a switch and a length in playback settings.
+- A playlist pair with a saved mix transition joins by its own fade, curve, offsets and levels.
+- While tracks fade into each other, the player already shows the next one.
 - Sonora can be sideloaded on iPhone as an unsigned IPA (bring-up spike).
 - On Quest, the window transparency setting can show the room behind Sonora.
 - Android and Quest offer the window blur where the platform can blur behind

@@ -295,12 +295,24 @@ impl Remote {
             },
             None => playback.state().clone(),
         };
-        let (at, _) = playback.shown_time(cx);
+        let (at, total) = playback.shown_time(cx);
         // this runs on every position report, so this app's own track is read where it is
-        // rather than copied
+        // rather than copied; while a fade sounds the shown track is the
+        // incoming one, and a track that will fade is described at the
+        // length it is shown at, so the widget's clock matches the player's
         let track = match steered {
             Some(_) => playback.shown_track(cx).map(Cow::Owned),
+            None if playback.mix_showing().is_some() => playback.shown_track(cx).map(Cow::Owned),
             None => playback.track().map(Cow::Borrowed),
+        };
+        let track = match track {
+            Some(track) if !total.is_zero() && track.duration != total => {
+                Some(Cow::Owned(music::Track {
+                    duration: total,
+                    ..track.into_owned()
+                }))
+            }
+            track => track,
         };
         let volume = playback.shown_volume(cx);
         let repeat = playback.shown_repeat(cx);

@@ -782,8 +782,10 @@ impl LyricsSheet {
         let playback = self.playback.read(cx);
         let (position, singing) = match playback.steered(cx) {
             Some(remote) => (remote.state.live_position(), remote.state.playing),
+            // the shown track's clock: while a fade sounds the lyrics are
+            // already the incoming track's, at its own position
             None => (
-                playback.live_position(),
+                playback.shown_time(cx).0,
                 matches!(playback.state(), PlaybackState::Playing),
             ),
         };

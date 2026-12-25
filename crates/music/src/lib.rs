@@ -63,6 +63,7 @@ pub use smart::{
 };
 pub use sound::audio::Meter;
 pub use sound::equalizer::{self, Equalizer};
+pub use sound::mix::Curve as TransitionCurve;
 pub use sound::output::{self, Server as SoundServer, missing_bridge};
 pub use sound::spectrum::{Analyzer, Level, Listening, Spectrum, Watch};
 
@@ -672,6 +673,37 @@ pub struct Tuning {
     pub ask: Ask,
 }
 
+/// How one track joins the next when the join is mixed rather than gapless: the
+/// outgoing track fades over `fade` ending `end_trim` before its end, the incoming
+/// one starts at `start_offset` and fades in over the same span, and each side
+/// carries its own level adjustment through the fade. A pair's mix transition and
+/// the always-on crossfade are both this, differing only in where the values came
+/// from. Only Sonora's own engine mixes; another player ignores a plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transition {
+    pub fade: Duration,
+    pub curve: TransitionCurve,
+    pub start_offset: Duration,
+    pub end_trim: Duration,
+    pub from_gain_db: f32,
+    pub to_gain_db: f32,
+}
+
+impl Transition {
+    /// A plain crossfade of `fade`, equal-power, from the start of the next track
+    /// to the end of this one, at neither side's adjusted level.
+    pub fn crossfade(fade: Duration) -> Self {
+        Self {
+            fade,
+            curve: TransitionCurve::EqualPower,
+            start_offset: Duration::ZERO,
+            end_trim: Duration::ZERO,
+            from_gain_db: 0.0,
+            to_gain_db: 0.0,
+        }
+    }
+}
+
 /// What a track is fetched at. The engine hands it to every fetch, so a change reaches the
 /// next track fetched and leaves the ones already fetched as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -890,6 +922,26 @@ pub enum PlaybackEvent {
     Ended {
         id: Option<TrackId>,
     },
+    /// A mixed join has started sounding: `from` is fading into `to`, which
+    /// is heard from `at` while `from` stands at `from_at`, over `fade`.
+    /// Sent where the fade is heard, not where the decoder began it, so the
+    /// player can show `to` from here and meet the ordinary `Ended` and
+    /// `Playing` when the fade completes. Only Sonora's own engine mixes, so
+    /// only it sends this.
+    MixStarted {
+        from: TrackId,
+        to: TrackId,
+        at: Duration,
+        from_at: Duration,
+        fade: Duration,
+    },
+    /// Fetching `id` ahead failed, or what was fetched broke before it could
+    /// join. Nothing that is playing is affected; the app may ask again, and
+    /// a join that never lines up falls back to loading the track at the end
+    /// of the one before it.
+    PreloadFailed {
+        id: TrackId,
+    },
     /// The engine went back from `id` to the track before it, as another app of the service
     /// asked. That track already plays, and the queue steps back to it.
     SteppedBack {
@@ -949,7 +1001,10 @@ impl PlaybackEvent {
             | Self::SteppedBack { id }
             | Self::Unavailable { id, .. }
             | Self::Throttled { id } => id.as_ref(),
-            Self::Signal { id, .. } => Some(id),
+            Self::Signal { id, .. } | Self::PreloadFailed { id } => Some(id),
+            // the track still playing, so the event reaches the app that
+            // shows it rather than reading as news about another track
+            Self::MixStarted { from, .. } => Some(from),
             _ => None,
         }
     }
@@ -968,6 +1023,20 @@ pub trait Player: Send + Sync {
     /// Fetches a track ahead of time so a later `load` starts at once. `segue` marks the next
     /// queue item, which a gapless engine may already line up behind the current one.
     fn preload(&self, track_id: &TrackId, segue: bool) -> Result<()>;
+
+    /// [`preload`](Self::preload), with how the track joins the current one when it
+    /// follows it naturally: mixed under `transition`, or gapless when there is
+    /// none. The plan is for this adjacency alone, so a load of the track the
+    /// listener asked for, a skip included, drops it and starts the track plainly.
+    /// A player that cannot mix ignores the plan and preloads as usual.
+    fn preload_transition(
+        &self,
+        track_id: &TrackId,
+        segue: bool,
+        _transition: Option<Transition>,
+    ) -> Result<()> {
+        self.preload(track_id, segue)
+    }
 
     /// Takes back what `preload` lined up behind the current track, as when a change of repeat
     /// altered what follows it. An engine that cannot is left as it is.
