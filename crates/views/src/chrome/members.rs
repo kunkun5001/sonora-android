@@ -356,6 +356,11 @@ impl Render for Members {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                // The list takes its own scroll and no other: a sideways
+                // drag is not a scroll down it, and a scroll it cannot
+                // take must not chain to the page behind the sheet.
+                .restrict_scroll_to_axis()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .p_2()
                 .children(rows),
         )

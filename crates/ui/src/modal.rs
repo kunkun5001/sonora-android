@@ -129,6 +129,17 @@ thread_local! {
     static LATEST_DISMISS: RefCell<Option<(u64, Dismiss)>> = const { RefCell::new(None) };
 }
 
+/// Whether a dialog is open, so a control behind its scrim can leave a
+/// tap that reaches it anyway to the dialog.
+pub fn dialog_open() -> bool {
+    LATEST_DISMISS.with(|latest| {
+        latest
+            .borrow()
+            .as_ref()
+            .is_some_and(|(mark, _)| *mark == LATEST.with(Cell::get))
+    })
+}
+
 /// Closes the topmost dialog, if one is open, the way escape would. Answers
 /// whether there was one, so system back can claim the press only when it
 /// visibly did something. A menu over the dialog is the caller's to close
@@ -159,6 +170,25 @@ struct EscapeGuard {
     mark: Rc<Cell<u64>>,
     dismiss: Rc<RefCell<Option<Dismiss>>>,
     _keys: Subscription,
+}
+
+impl Drop for EscapeGuard {
+    /// A dialog closed by its own buttons never runs its dismiss, so the
+    /// mark system back would close has to go when the dialog itself
+    /// does. Left behind, it would keep answering `dialog_open` for a
+    /// dialog that is not there, swallowing a back press and holding
+    /// taps off whatever stands behind where it was.
+    fn drop(&mut self) {
+        LATEST_DISMISS.with(|latest| {
+            let mut latest = latest.borrow_mut();
+            if latest
+                .as_ref()
+                .is_some_and(|(mark, _)| *mark == self.mark.get())
+            {
+                *latest = None;
+            }
+        });
+    }
 }
 
 impl EscapeGuard {
@@ -433,7 +463,15 @@ impl RenderOnce for Modal {
                         .inset_0()
                         .bg(theme.overlay)
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        // Dismiss on the click, not the press: closing on the
+                        // press would hand the release to whatever stands
+                        // behind the scrim, and a tap meant to put the sheet
+                        // away would land on the mini player under it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // Scrolling over the scrim is the dialog's too: left to
+                        // chain, it would run the page behind the sheet.
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             if let Some(outside) = &outside {
                                 outside(&(), window, cx);
@@ -459,6 +497,11 @@ impl RenderOnce for Modal {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, _, cx| cx.stop_propagation())
+                    // A scroll the panel's own lists cannot take stays the
+                    // panel's: chained on, it would run the page behind the
+                    // sheet, which is how the members sheet let the page
+                    // move under a finger resting in its empty room.
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(swallow_touch())
                     .when_else(
                         sheet,
