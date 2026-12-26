@@ -62,6 +62,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from the corners, so they are easier to hit.
 - On iPhone, playback paused in the background resumes from the control
   center and lock screen again.
+- Scrolling inside the members sheet no longer runs the page behind it.
+- The members sheet answers taps and scrolls again: the fullscreen
+  player's pull no longer claims presses meant for a dialog over it.
 - A tap on the empty room between a bottom sheet's or dialog's rows no
   longer reaches the controls behind it, so it cannot seek the track
   under the sheet.
